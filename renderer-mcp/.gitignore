@@ -1,0 +1,14 @@
+.venv/
+.test-jobs/
+.server.log
+*.log
+sample_benson_row1.mp4
+*.mp4
+.frame*.jpg
+.frame*
+__pycache__/
+.env
+
+# Church artwork and voice audio stay local, or are baked into the deployed image.
+fixtures/benson/images/
+fixtures/benson/tts_*/

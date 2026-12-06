@@ -1,0 +1,31 @@
+{
+ "_about": "Voiceover-only phonetic respellings for ElevenLabs TTS (tts_elevenlabs.py). ElevenLabs' newest models do not take inline IPA, so names whose lds_bible.json entry is IPA are respelled here instead. Each value must be ONE token (hyphens, no spaces) so render.py's word counts still line up; captions keep normal spelling. A project's rep_elevenlabs.json wins over this file. Everything here needs Kyler's listen check before it is trusted.",
+ "_heard_ok": [],
+ "respell": {
+  "Nephi": "Nee-fy", "Nephi's": "Nee-fyz", "Nephite": "Nee-fite", "Nephites": "Nee-fites",
+  "Lehi": "Lee-hy", "Lehi's": "Lee-hyz",
+  "Moroni": "Mo-roh-ny", "Moroni's": "Mo-roh-nyz",
+  "Alma": "Al-muh", "Alma's": "Al-muhz",
+  "Lamanite": "Lay-muh-nite", "Lamanites": "Lay-muh-nites",
+  "Jaredite": "Jair-uh-dite", "Jaredites": "Jair-uh-dites",
+  "Zoramite": "Zor-uh-mite", "Zoramites": "Zor-uh-mites",
+  "Rameumptom": "Ram-ee-ump-tum",
+  "Cumorah": "Kuh-mor-uh",
+  "Mosiah": "Mo-sy-uh",
+  "Helaman": "Hee-luh-mun",
+  "Zarahemla": "Zair-uh-hem-luh",
+  "Abinadi": "Uh-bin-uh-dy",
+  "Amulek": "Am-yuh-lek",
+  "Korihor": "Kor-ih-hor",
+  "Liahona": "Lee-uh-hoh-nuh",
+  "Ether": "Ee-ther",
+  "Nauvoo": "Naw-voo",
+  "Cowdery": "Kow-der-ee",
+  "Isaiah": "Eye-zay-uh", "Isaiah's": "Eye-zay-uhz",
+  "Melchizedek": "Mel-kiz-uh-dek",
+  "Asael": "Ay-sul", "Asael's": "Ay-sulz", "Asael’s": "Ay-sulz",
+  "Deist": "Dee-ist",
+  "Brant": "Brant",
+  "Darien": "Dair-ee-un"
+ }
+}

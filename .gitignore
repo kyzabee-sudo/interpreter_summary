@@ -17,3 +17,10 @@ uploads/
 output/
 .idea/
 .vscode/
+
+# renderer-mcp: local Church artwork, voice audio, renders, and job dirs
+# (also listed in renderer-mcp/.gitignore)
+renderer-mcp/fixtures/benson/images/
+renderer-mcp/fixtures/benson/tts_*/
+*.mp4
+.test-jobs/

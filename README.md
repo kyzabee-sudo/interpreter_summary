@@ -217,3 +217,4 @@ have one locally. Do not commit copyrighted journal PDFs unless you have
 permission to distribute them.
 
 Future work, parked and not implemented: [Instagram reel pipeline plan](docs/reel-pipeline-plan.md).
+The Cloud Run MCP server that renders vertical reels is [renderer-mcp](renderer-mcp/README.md).

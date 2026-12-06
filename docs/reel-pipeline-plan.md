@@ -2,6 +2,8 @@
 
 > **Parked.** Planning only. This pipeline is not implemented, and this file is not a request to build it.
 >
+> The reel renderer MCP server (Cloud Run, ChatGPT plugin) is [renderer-mcp](../renderer-mcp/README.md).
+>
 > **Decisions made after this plan was written:**
 > - Target length is **90–120 seconds** (about **230–300 words** of script for the slower British voice). This replaces the 60–90 second / 160–230 word target in the TL;DR and in §3.1.
 > - The free **Montserrat** font is approved for captions.

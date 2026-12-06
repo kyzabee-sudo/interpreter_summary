@@ -1,0 +1,10 @@
+.venv
+.git
+.test-jobs
+*.log
+*.mp4
+gcloud_login.log
+.env*
+tests
+__pycache__
+.frame*
