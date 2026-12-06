@@ -1,5 +1,6 @@
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from docx import Document
@@ -11,6 +12,7 @@ from interpreter_summary.export import (
     parse_sections,
     strip_preamble,
     strip_reflection_section,
+    strip_video_script_section,
 )
 from interpreter_summary.length import (
     closing_quote_length_note,
@@ -27,7 +29,7 @@ from interpreter_summary.length import (
 )
 from interpreter_summary.locators import locator_count, verify_locators
 from interpreter_summary.pdf_utils import PdfCorpus, PdfPage, normalize_for_match, readable_text
-from interpreter_summary.prompts import SYSTEM_PROMPT, build_user_prompt
+from interpreter_summary.prompts import SYSTEM_PROMPT, build_user_prompt, default_system_prompt
 from interpreter_summary.quotes import verify_quotes
 from interpreter_summary.samples import SAMPLE_SUMMARY_MARKDOWN
 from interpreter_summary.style import load_style_text
@@ -149,6 +151,55 @@ def test_user_prompt_includes_style_and_asks_for_video_script():
     assert "Keep it short." in prompt
     assert "Printed journal pages are 425–450." in prompt
     assert "The Summary: about 450–900 words." in prompt
+
+
+def test_no_video_script_mode_omits_the_on_camera_table_from_the_prompt():
+    assert default_system_prompt() == SYSTEM_PROMPT
+    assert "## The Summary\n\n## Video Script\n\n" in SYSTEM_PROMPT
+    assert "The last row’s Text ends with" in SYSTEM_PROMPT
+    assert "see you next time" in length_hint(8)
+
+    system = default_system_prompt(include_video_script=False)
+    assert "Do not write an on-camera Video Script" in system
+    assert "The last row’s Text ends with" not in system
+    assert "## The Summary\n\n## Video Script\n\n" not in system
+    assert "Narration (spoken)" in system
+    assert "Lay Academic" in system
+
+    user = build_user_prompt(include_video_script=False)
+    assert "and a Video Script table" not in user
+    assert "5. **Video Script**" not in user
+    assert "The clerk who wrote Fragment W" not in user
+    assert "The sentence must end" not in user
+    assert "Do not write an on-camera Video Script" in user
+    assert "Narration (spoken)" in user
+    assert "Do not append a Lay Academic script" in user
+
+    hinted = length_hint(8, include_video_script=False)
+    assert "Video script: about 10 rows" not in hinted
+    assert 'The last row ends with "and I\'ll see you next time."' not in hinted
+    assert "Do not write an on-camera Video Script table" in hinted
+    assert "Lay Academic" in hinted
+    assert "After The Summary, add one HTML comment" in hinted
+
+    stripped = strip_video_script_section(SAMPLE_SUMMARY_MARKDOWN)
+    assert "The Takeaway" in stripped
+    assert "## Video Script" not in stripped
+    assert "see you next time" not in stripped
+    kept = strip_video_script_section(
+        stripped.rstrip() + "\n\n## Video Script (Lay Academic Version)\n\nkept\n"
+    )
+    assert "Lay Academic Version" in kept
+    assert "kept" in kept
+
+    readme = Path(__file__).resolve().parents[1].joinpath("README.md").read_text(encoding="utf-8")
+    workflow = Path(__file__).resolve().parents[1].joinpath("docs", "chatgpt-workflow.md").read_text(encoding="utf-8")
+    renderer = Path(__file__).resolve().parents[1].joinpath("renderer-mcp", "README.md").read_text(encoding="utf-8")
+    for text in (readme, workflow, renderer):
+        assert "--no-video-script" in text
+        assert "render_package" in text
+    assert "include_video_script=False" in readme
+    assert "Narration (spoken)" in workflow
 
 
 def _qa(answers: list[int], *, extra_question: bool = False) -> str:

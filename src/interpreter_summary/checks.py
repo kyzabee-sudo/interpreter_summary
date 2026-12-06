@@ -149,6 +149,7 @@ def inspect_draft(
     justification: str | None = None,
     locator_report: LocatorReport | None = None,
     quote_report: QuoteReport | None = None,
+    include_video_script: bool = True,
 ) -> DraftAudit:
     """Run every offline check. ``markdown`` should already be tidied."""
     fixed: list[str] = []
@@ -172,7 +173,7 @@ def inspect_draft(
             justification=justification,
         )
     )
-    findings.extend(video_findings(markdown))
+    findings.extend(video_findings(markdown, include_video_script=include_video_script))
     return DraftAudit(
         fixed_notes=_unique(fixed),
         open_findings=_unique_findings(findings),
@@ -181,6 +182,7 @@ def inspect_draft(
             article_pages=article_pages,
             body_words=body_words,
             justification=justification,
+            include_video_script=include_video_script,
         ),
     )
 
@@ -499,7 +501,9 @@ def length_findings(
     return findings
 
 
-def video_findings(markdown: str) -> list[Finding]:
+def video_findings(markdown: str, *, include_video_script: bool = True) -> list[Finding]:
+    if not include_video_script:
+        return []
     sections = parse_sections(markdown)
     rows = _video_rows(sections["video_script"])
     if rows is None:
@@ -559,6 +563,7 @@ def count_lines(
     article_pages: int,
     body_words: int | None = None,
     justification: str | None = None,
+    include_video_script: bool = True,
 ) -> list[str]:
     sections = parse_sections(markdown)
     summary = summary_length_note(
@@ -571,16 +576,20 @@ def count_lines(
         " Counted before the closing quote, not counting locator parentheticals "
         "(link to …; page N) or the bracketed labels in front of them."
     )
-    rows = _video_rows(sections["video_script"])
-    video = video_length_note(len(rows) if rows is not None else 0)
-    signoff = " Sign-off present." if rows and _SIGNOFF_RE.search(rows[-1]["text"]) else " Sign-off missing."
-    return [
+    lines = [
         takeaway_length_note(count_words(sections["takeaway"])),
         summary,
         closing_quote_length_note(count_words(_closing_quote(sections["summary"]))),
         qa_length_note(sections["qa"]),
-        video + signoff,
     ]
+    if include_video_script:
+        rows = _video_rows(sections["video_script"])
+        video = video_length_note(len(rows) if rows is not None else 0)
+        signoff = (
+            " Sign-off present." if rows and _SIGNOFF_RE.search(rows[-1]["text"]) else " Sign-off missing."
+        )
+        lines.append(video + signoff)
+    return lines
 
 
 def pagination_line(corpus: PdfCorpus) -> str:

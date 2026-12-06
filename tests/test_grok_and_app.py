@@ -147,6 +147,9 @@ async def test_summarize_pdf_with_mocked_grok(tmp_path):
     assert [cell.text for cell in document.tables[0].rows[0].cells] == ["#", "Text", "Image"]
     assert "see you next time" in document.tables[0].rows[-1].cells[1].text
     assert seen and seen[0]["stream"] is True
+    requested = json.dumps(seen[0])
+    assert "Video Script" in requested
+    assert "see you next time" in requested.lower()
     attachment = _file_attachment(seen[0])
     assert attachment is not None
     assert attachment["file_id"] == "file-123"
@@ -261,8 +264,69 @@ def test_health_and_index():
     assert "Q&amp;A" in home.text
     assert "video-script" in home.text
     assert "verify-input" in home.text
+    checkbox = home.text.split('id="no-video-script-input"', 1)[1].split(">", 1)[0]
+    assert "checked" not in checkbox
     assert "check-report" in home.text
     assert "Reflection" not in home.text
+
+
+def test_summarize_endpoint_forwards_no_video_script(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    pdf_path = write_sample_pdf(tmp_path / "article.pdf")
+    seen: dict = {}
+
+    async def fake_summarize(*args, **kwargs):
+        seen["include_video_script"] = kwargs["include_video_script"]
+        return SimpleNamespace(
+            title="Title",
+            markdown="# Interpreting Interpreter: Title\n\n## The Takeaway\n\nWords.\n",
+            intro="",
+            takeaway="Words.",
+            qa="",
+            summary="",
+            video_script="",
+            page_count=1,
+            locator_count=0,
+            locators_corrected=0,
+            locators_dropped=0,
+            quotes_kept=0,
+            quotes_corrected=0,
+            quotes_dropped=0,
+            journal_page_start=1,
+            journal_page_end=1,
+            used_printed_pages=True,
+            summary_word_count=1,
+            summary_length_note="summary",
+            closing_quote_word_count=0,
+            closing_quote_length_note="quote",
+            takeaway_word_count=1,
+            takeaway_length_note="takeaway",
+            qa_word_count=0,
+            qa_length_note="qa",
+            video_row_count=0,
+            video_length_note="",
+            model="grok-4.6",
+            check_report="",
+            model_review="",
+            revision="",
+            checks_fixed=0,
+            checks_open=0,
+            lay_markdown="",
+            lay_row_count=0,
+            lay_length_note="",
+            verify_summary_line=lambda: "ok",
+        )
+
+    monkeypatch.setattr("interpreter_summary.web.app.summarize_pdf", fake_summarize)
+    client = TestClient(app)
+    files = {"pdf": ("article.pdf", pdf_path.read_bytes(), "application/pdf")}
+    omitted = client.post("/api/summarize", files=files, data={"no_video_script": "1", "verify": "0"})
+    assert omitted.status_code == 200
+    assert seen["include_video_script"] is False
+    kept = client.post("/api/summarize", files=files, data={"verify": "0"})
+    assert kept.status_code == 200
+    assert seen["include_video_script"] is True
 
 
 def test_summarize_endpoint_rejects_non_pdf():

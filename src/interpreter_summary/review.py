@@ -87,6 +87,28 @@ after the video script: <!-- length-note: why, in one sentence -->.
 """
 
 
+def revision_system_prompt(*, include_video_script: bool = True) -> str:
+    if include_video_script:
+        return REVISION_SYSTEM_PROMPT
+    text = REVISION_SYSTEM_PROMPT.replace(
+        "Keep the house format: title, The Takeaway, The Q&A (exactly three questions), "
+        "The Summary, Video Script. No Reflection.",
+        "Keep the house format: title, The Takeaway, The Q&A (exactly three questions), "
+        "The Summary. Do not add an on-camera Video Script table or a sign-off. No Reflection.",
+    )
+    text = text.replace(
+        "after the video script: <!-- length-note: why, in one sentence -->.",
+        "after The Summary: <!-- length-note: why, in one sentence -->.",
+    )
+    text = text.replace(
+        "The last video row still ends with “and I'll see you next time.”",
+        "Do not add an on-camera Video Script or the sign-off “and I'll see you next time.”",
+    )
+    if text == REVISION_SYSTEM_PROMPT:
+        raise ValueError("revision prompt was not adjusted for --no-video-script")
+    return text
+
+
 def build_review_user_prompt(
     *,
     pagination: str,
@@ -94,6 +116,7 @@ def build_review_user_prompt(
     article_truncated: bool,
     draft: str,
     open_findings: list[Finding],
+    include_video_script: bool = True,
 ) -> str:
     recorded = _format_findings(open_findings) or "None."
     truncated = ""
@@ -102,8 +125,15 @@ def build_review_user_prompt(
             "\nThe article text below was truncated. Do not file a finding about "
             "a page that was not sent.\n"
         )
+    omitted = ""
+    if not include_video_script:
+        omitted = (
+            "This draft has no on-camera Video Script on purpose. "
+            "Do not file a finding because that table or its sign-off is missing.\n\n"
+        )
     return (
         "Compare the draft to the article text. The PDF is not attached.\n\n"
+        f"{omitted}"
         f"Printed pagination:\n{pagination}\n"
         f"{truncated}\n"
         "Deterministic findings already recorded. Prefer claim, attribution, "
@@ -123,12 +153,20 @@ def build_revision_user_prompt(
     article_truncated: bool,
     draft: str,
     findings: list[Finding],
+    include_video_script: bool = True,
 ) -> str:
     truncated = ""
     if article_truncated:
         truncated = "The article extract was truncated. Do not add facts from pages that were not sent.\n"
+    omitted = ""
+    if not include_video_script:
+        omitted = (
+            "Do not add an on-camera Video Script table or the sign-off. "
+            "The post ends after The Summary.\n\n"
+        )
     return (
         "Revise the draft to fix the findings. Do not invent claims.\n\n"
+        f"{omitted}"
         f"{truncated}"
         f"Printed pagination:\n{pagination}\n\n"
         "Findings:\n"

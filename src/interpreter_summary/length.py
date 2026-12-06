@@ -274,6 +274,7 @@ def length_hint(
     printed_start: int | None = None,
     printed_end: int | None = None,
     body_words: int | None = None,
+    include_video_script: bool = True,
 ) -> str:
     target = summary_target(article_pages, body_words)
     span = ""
@@ -281,6 +282,20 @@ def length_hint(
         span = f" (printed {printed_start}–{printed_end})"
     words = usable_body_words(article_pages, body_words)
     body_bit = f" About {words} body words were extracted." if words else ""
+    if include_video_script:
+        length_comment = "After the video script, add one HTML comment and nothing else: "
+        video = (
+            "Video script: about 10 rows (9–12). Default to exactly 10 rows unless the user asks otherwise. "
+            "Row 1 is a vivid scene; row 2 contrasts it with today. "
+            "Each narration is one or two full spoken sentences (about 20–45 words). "
+            'The last row ends with "and I\'ll see you next time." '
+        )
+    else:
+        length_comment = "After The Summary, add one HTML comment and nothing else: "
+        video = (
+            "Do not write an on-camera Video Script table or the sign-off. "
+            "The post ends after The Summary. "
+        )
     return (
         f"This article is {article_pages} PDF pages{span}.{body_bit} "
         f"Follow this Summary band by default: {target.describe()}, "
@@ -294,7 +309,7 @@ def length_hint(
         "Go above the band only for a list of many parallel points, at about "
         "100 words per point (Ahlstrom 70_01). "
         "If you leave the band, do not explain that choice inside the post. "
-        "After the video script, add one HTML comment and nothing else: "
+        f"{length_comment}"
         '<!-- length-note: below the band because this is a literary-structure study of one chapter -->. '
         f"The closing block quote itself: {QUOTE_LOW}–{QUOTE_HIGH} words, soft max {QUOTE_SOFT}. "
         f"The Takeaway: one or two sentences, {TAKEAWAY_LOW}–{TAKEAWAY_HIGH} words, soft max {TAKEAWAY_SOFT}. "
@@ -308,10 +323,7 @@ def length_hint(
         "Match the author’s hedging, and copy every quotation verbatim. "
         "Use an en dash in numeric and verse ranges, and curly apostrophes in "
         "contractions and possessives. "
-        "Video script: about 10 rows (9–12). Default to exactly 10 rows unless the user asks otherwise. "
-        "Row 1 is a vivid scene; row 2 contrasts it with today. "
-        "Each narration is one or two full spoken sentences (about 20–45 words). "
-        'The last row ends with "and I\'ll see you next time." '
+        f"{video}"
         "Do not write a Reflection. Output only the post, with no preamble. "
         "Do not append a Lay Academic script to this post. That script is a separate "
         "document, not this table. It also defaults to exactly 10 rows "

@@ -3,6 +3,8 @@
 Step 2 (full reels from a validated package, Daniel TTS on the server, job pattern): see **DEPLOY.md → Step 2** for the tool schema, image rules and an example prompt.
 Tools: `render_package`, `render_job_status`, `get_sample_package`, plus the step-1 tools below.
 
+When ChatGPT drafts the article first, run the summarizer with `--no-video-script` (`summarize_pdf(..., include_video_script=False)`). That leaves out the on-camera Video Script table. The narration for `render_package` rows is the Lay Academic script: each row's **Narration (spoken)** cell is that row's `narration`. See [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md).
+
 A ChatGPT workspace agent (or any MCP client) can call two tools:
 
 | Tool | Args | What it does |

@@ -13,7 +13,8 @@
       <p class="lede">
         Upload an <em>Interpreter</em> article PDF. Grok drafts the current
         house style: Takeaway, three Q&amp;A pairs, a page-cited Summary,
-        and a video-script table. A Lay Academic script downloads as its own
+        and a video-script table. Leave the on-camera table off when you only
+        need the Lay Academic narration. That script downloads as its own
         document and is not added to the summary.
       </p>
     </header>
@@ -58,6 +59,11 @@
           Run the model accuracy check before saving (one extra Grok call; uncheck to skip it)
         </label>
 
+        <label class="check-option">
+          <input id="no-video-script-input" type="checkbox" />
+          Omit the on-camera Video Script table. The summary and the Lay Academic script are still written.
+        </label>
+
         <div class="actions">
           <button type="submit" id="submit-btn" {% if not has_api_key %}disabled{% endif %}>
             Draft summary
@@ -84,7 +90,7 @@
     </main>
 
     <footer>
-      <p>Interpreting Interpreter summarizer v{{ version }}. Drafts include a video script.</p>
+      <p>Interpreting Interpreter summarizer v{{ version }}. Drafts include an on-camera video script unless you omit it.</p>
     </footer>
     <script src="/static/app.js"></script>
   </body>
