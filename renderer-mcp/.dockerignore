@@ -1,0 +1,8 @@
+.venv
+.test-jobs
+.server.log
+sample_benson_row1.mp4
+.frame*.jpg
+**/__pycache__
+.env
+tests

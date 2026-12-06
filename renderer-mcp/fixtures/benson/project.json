@@ -1,0 +1,228 @@
+{
+ "output_name": "70_12 (Nov26) Benson - Lay Academic - codex-v1",
+ "post_caption": "Interpreting Interpreter: A Skeptic among Visionaries",
+ "script": "script.json",
+ "tts_dir": "tts",
+ "images_dir": "images",
+ "title": [
+  "A Skeptic among Visionaries"
+ ],
+ "url": "interpreterfoundation.org",
+ "series_line": "Interpreting Interpreter",
+ "credits": [
+  "Images: Joseph Smith Papers;",
+  "Church History Library;",
+  "Laurent Dabos; Joseph Wright of Derby;",
+  "A. Rider / H. Bridport, Library of Congress;",
+  "Sutcliffe Maudsley;",
+  "Interpreter Foundation article,",
+  "used with attribution,",
+  "permission pending Kyler."
+ ],
+ "settings": {},
+ "nobreak": [
+  "RoseAnn Benson’s",
+  "RoseAnn Benson",
+  "Lucy Mack Smith",
+  "Thomas Paine’s",
+  "The Age of Reason",
+  "Common Sense",
+  "Jesus Christ",
+  "Joseph Smith’s",
+  "Joseph Smith",
+  "Book of Mormon",
+  "Asael Smith",
+  "Smith family",
+  "in 1830",
+  "in 1776"
+ ],
+ "merge_captions": [
+  [
+   "Benson concludes",
+   "that Paine’s skepticism"
+  ]
+ ],
+ "cards": {
+  "PAINE_Q": {
+   "text": "Of all the systems of religion that ever were invented, there is none more derogatory to the Almighty, more unedifying to man, more repugnant to reason, and more contradictory in itself, than this thing called Christianity.",
+   "attr": "Thomas Paine, The Age of Reason, quoted in RoseAnn Benson, “A Skeptic among Visionaries,” Interpreter",
+   "head": "The Age of Reason"
+  },
+  "LUCY_Q": {
+   "text": "…when this came to the ears of his father and oldest brother, they were so displeased, and said so much in regard to the matter, that my husband thought it best to desist.",
+   "attr": "Lucy Mack Smith, quoted in RoseAnn Benson, “A Skeptic among Visionaries,” Interpreter",
+   "head": "Lucy Mack Smith’s account"
+  },
+  "ART07": {
+   "text": "…their skepticism\nrejected the supernatural\nevents that occurred\nat the local revivals.",
+   "attr": "Benson, Interpreter 70"
+  },
+  "ART08A": {
+   "text": "…we can come to no\ndefinitive conclusion …\nwe can only speculate.",
+   "attr": "Benson, Interpreter 70"
+  },
+  "ART08B": {
+   "text": "…to consider reason\nas well as faith —\nhead and heart…",
+   "attr": "Benson, Interpreter 70"
+  },
+  "CONCL": {
+   "text": "Thomas Paine’s opposition to Christianity, visions, revelation, and scripture had no impact on the Smith family: not Asael, nor Joseph Sr. and Lucy, and certainly not Joseph Jr.",
+   "attr": "RoseAnn Benson, “A Skeptic among Visionaries,” Interpreter",
+   "head": "Summary and Conclusion"
+  }
+ },
+ "scenes": [
+  {
+   "row": 1,
+   "source": {
+    "type": "cover",
+    "image": "01 - Lucy Mack Smith History 1844-45 Paine Line.jpg"
+   },
+   "move": "zoom_in",
+   "label": "Opening Lucy draft"
+  },
+  {
+   "row": 1,
+   "at": "threw",
+   "source": {
+    "type": "cover",
+    "image": "01 - Age of Reason 1794 Title Page.png"
+   },
+   "move": "zoom_in",
+   "label": "Age of Reason title page"
+  },
+  {
+   "row": 1,
+   "at": "and angrily",
+   "source": {
+    "type": "cover_label",
+    "image": "01 - Lucy Mack Smith History 1844-45 Paine Line.jpg",
+    "label": "Lucy Mack Smith, History, 1844–1845",
+    "label_y": 140
+   },
+   "move": "zoom_in",
+   "label": "Lucy draft close-up"
+  },
+  {
+   "row": 2,
+   "source": {
+    "type": "cover",
+    "image": "02 - Article Title Page.png"
+   },
+   "move": "zoom_in",
+   "label": "Article title page"
+  },
+  {
+   "row": 3,
+   "hard": true,
+   "source": {
+    "type": "cover",
+    "image": "03 - Thomas Paine Portrait.jpg"
+   },
+   "move": "zoom_in",
+   "label": "Paine portrait"
+  },
+  {
+   "row": 3,
+   "at": "in common sense",
+   "source": {
+    "type": "cover",
+    "image": "03 - Common Sense Title Page.jpg"
+   },
+   "move": "zoom_in",
+   "label": "Common Sense title page"
+  },
+  {
+   "row": 3,
+   "at": "in the age",
+   "source": "PAINE_Q",
+   "move": "text_zoom",
+   "label": "Paine quotation card"
+  },
+  {
+   "row": 4,
+   "source": {
+    "type": "hpan",
+    "image": "orrery_bright.jpg"
+   },
+   "move": "pan_right",
+   "x0": 550,
+   "label": "Orrery painting"
+  },
+  {
+   "row": 5,
+   "source": {
+    "type": "hpan",
+    "image": "05 - Camp Meeting 1829.jpg"
+   },
+   "move": "pan_left",
+   "label": "Camp-meeting lithograph"
+  },
+  {
+   "row": 6,
+   "hard": true,
+   "source": {
+    "type": "cover",
+    "image": "lucy_crop.jpg",
+    "cx": 0.55
+   },
+   "move": "zoom_in",
+   "label": "Lucy Mack Smith portrait"
+  },
+  {
+   "row": 7,
+   "source": "LUCY_Q",
+   "move": "text_zoom",
+   "label": "Lucy quotation card"
+  },
+  {
+   "row": 7,
+   "at": "benson notes",
+   "hard": true,
+   "source": "ART07",
+   "move": "text_zoom",
+   "label": "ART07 excerpt card"
+  },
+  {
+   "row": 8,
+   "hard": true,
+   "source": "ART08A",
+   "move": "text_zoom",
+   "label": "ART08A excerpt card"
+  },
+  {
+   "row": 8,
+   "at": "she suggests",
+   "hard": true,
+   "source": "ART08B",
+   "move": "text_zoom",
+   "label": "ART08B excerpt card"
+  },
+  {
+   "row": 9,
+   "source": {
+    "type": "cover",
+    "image": "09 - Book of Mormon 1830 Title Page.jpg"
+   },
+   "move": "zoom_in",
+   "label": "1830 Book of Mormon title page"
+  },
+  {
+   "row": 9,
+   "at": "benson concludes",
+   "source": "CONCL",
+   "move": "text_zoom",
+   "label": "Conclusion quotation card"
+  },
+  {
+   "row": 10,
+   "source": {
+    "type": "cover",
+    "image": "02 - Article Title Page.png"
+   },
+   "move": "zoom_in",
+   "label": "Article title page (outro)"
+  }
+ ],
+ "_note": "logo path is injected by the server at run time (renderer/assets/interpreter_logo.png)"
+}

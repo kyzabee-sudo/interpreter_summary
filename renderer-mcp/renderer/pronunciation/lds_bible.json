@@ -1,0 +1,34 @@
+{
+ "_about": "Voiceover-only replacements for xAI TTS (sent as the 'replace' list). Captions keep normal spelling. Keys are exact words as written in the script; values are IPA in /slashes/ or plain spoken words. Add per-article entries (author names, years) in the project's rep.json; the project file wins on conflicts. Entries marked in _status need Kyler's listen check.",
+ "_status": {
+  "listen_check_pending": ["Rameumptom", "Cumorah", "Brant"],
+  "from_church_pronunciation_guide_not_yet_heard_in_a_render": ["Mosiah", "Helaman", "Zarahemla", "Abinadi", "Amulek", "Korihor", "Liahona", "Ether", "Nauvoo", "Melchizedek"]
+ },
+ "replace": {
+  "Nephi": "/ˈniː.faɪ/", "Nephi's": "/ˈniː.faɪz/", "Nephite": "/ˈniː.faɪt/", "Nephites": "/ˈniː.faɪts/",
+  "Lehi": "/ˈliː.haɪ/", "Lehi's": "/ˈliː.haɪz/",
+  "Moroni": "/moʊˈroʊ.naɪ/", "Moroni's": "/moʊˈroʊ.naɪz/",
+  "Alma": "/ˈæl.mə/", "Alma's": "/ˈæl.məz/",
+  "Lamanite": "/ˈleɪ.mə.naɪt/", "Lamanites": "/ˈleɪ.mə.naɪts/",
+  "Jaredite": "/ˈdʒɛər.ə.daɪt/", "Jaredites": "/ˈdʒɛər.ə.daɪts/",
+  "Zoramite": "/ˈzɔːr.ə.maɪt/", "Zoramites": "/ˈzɔːr.ə.maɪts/",
+  "Rameumptom": "/ˌræm.iˈʌmp.təm/",
+  "Cumorah": "/kəˈmɔːr.ə/",
+  "Mosiah": "/moʊˈsaɪ.ə/",
+  "Helaman": "/ˈhiː.lə.mən/",
+  "Zarahemla": "/ˌzær.əˈhɛm.lə/",
+  "Abinadi": "/əˈbɪn.ə.daɪ/",
+  "Amulek": "/ˈæm.jə.lɛk/",
+  "Korihor": "/ˈkɔːr.ɪ.hɔːr/",
+  "Liahona": "/ˌliː.əˈhoʊ.nə/",
+  "Ether": "/ˈiː.θər/",
+  "Nauvoo": "/ˈnɔːˈvuː/",
+  "Cowdery": "/ˈkaʊ.dər.i/",
+  "Isaiah": "/aɪˈzeɪ.ə/", "Isaiah's": "/aɪˈzeɪ.əz/",
+  "Melchizedek": "/mɛlˈkɪz.ə.dɛk/",
+  "Asael": "/ˈeɪ.səl/", "Asael's": "/ˈeɪ.səlz/", "Asael’s": "/ˈeɪ.səlz/",
+  "Deist": "/ˈdiː.ɪst/",
+  "Brant": "/brænt/",
+  "Darien": "/ˈdɛər.i.ən/"
+ }
+}
