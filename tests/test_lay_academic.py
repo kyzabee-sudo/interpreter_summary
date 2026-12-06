@@ -356,6 +356,77 @@ async def test_summarize_keeps_the_lay_script_out_of_the_main_post(tmp_path):
     ]
 
 
+def _prompt_blob(payload: dict) -> str:
+    parts: list[str] = []
+    for item in payload.get("input") or []:
+        content = item.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("text"):
+                    parts.append(part["text"])
+    return "\n".join(parts)
+
+
+@pytest.mark.asyncio
+async def test_no_video_script_drops_the_table_and_still_writes_the_lay_script(tmp_path):
+    pdf_path = write_sample_pdf(tmp_path / "article.pdf")
+    settings = Settings(xai_api_key="test-key", xai_model="grok-4.6")
+    seen: list[dict] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/files":
+            return httpx.Response(200, json={"id": "file-123"})
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"deleted": True})
+        if request.url.path != "/v1/responses":
+            return httpx.Response(404)
+        payload = json.loads(request.content.decode() or "{}")
+        seen.append(payload)
+        system = ""
+        for item in payload.get("input") or []:
+            if item.get("role") == "system" and isinstance(item.get("content"), str):
+                system = item["content"]
+        text = LAY_SAMPLE if "Output only the Lay Academic script" in system else SAMPLE_SUMMARY_MARKDOWN
+        if payload.get("stream"):
+            event = json.dumps({"type": "response.output_text.delta", "delta": text})
+            return httpx.Response(200, text=f"data: {event}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json={"output_text": text})
+
+    transport = httpx.MockTransport(respond)
+    async with httpx.AsyncClient(transport=transport, base_url="https://api.x.ai") as raw:
+        client = GrokClient(settings, client=raw)
+        result = await summarize_pdf(
+            pdf_path.read_bytes(),
+            "70_09 (Nov26) Gee.pdf",
+            settings,
+            client=client,
+            model_verify=False,
+            include_video_script=False,
+        )
+    assert "## Video Script" not in result.markdown
+    assert "see you next time" not in result.markdown
+    assert "The Takeaway" in result.markdown
+    assert "The Summary" in result.markdown
+    assert "script-table" not in result.check_report
+    assert "script-signoff" not in result.check_report
+    assert "script-rows" not in result.check_report
+    assert "script-cells" not in result.check_report
+    assert "Sign-off missing" not in result.check_report
+    assert result.video_length_note == ""
+    assert result.lay_markdown.startswith("# Copper Tokens: Lay Academic Script")
+    assert result.lay_row_count == 10
+    draft = _prompt_blob(seen[0])
+    assert "Do not write an on-camera Video Script" in draft
+    assert "The last row’s Text ends with" not in draft
+    assert "and a Video Script table" not in draft
+    assert "5. **Video Script**" not in draft
+    assert "Video script: about 10 rows" not in draft
+    assert "Narration (spoken)" in draft
+    assert "Output only the Lay Academic script" in _prompt_blob(seen[1])
+
+
 def test_cli_writes_the_lay_docx_beside_the_ai_summary(tmp_path, monkeypatch, capsys):
     pdf_path = write_sample_pdf(tmp_path / "article.pdf")
 

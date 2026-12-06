@@ -104,6 +104,27 @@ def strip_preamble(markdown: str) -> str:
     return f"{stripped}\n" if stripped else ""
 
 
+def strip_video_script_section(markdown: str) -> str:
+    """Drop an on-camera Video Script block. A Lay Academic heading stays."""
+    lines = markdown.replace("\r\n", "\n").split("\n")
+    kept: list[str] = []
+    skipping = False
+    for line in lines:
+        stripped = line.strip()
+        heading = HEADING_RE.match(stripped)
+        if heading and len(heading.group(1)) <= 2:
+            if section_key(heading.group(2)) == "video_script":
+                skipping = True
+                continue
+            if skipping:
+                skipping = False
+        if skipping:
+            continue
+        kept.append(line)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return f"{text}\n" if text else ""
+
+
 def strip_reflection_section(markdown: str) -> str:
     """Drop a Reflection block if the model still emits the retired section."""
     lines = markdown.replace("\r\n", "\n").split("\n")

@@ -29,7 +29,9 @@ passage is clear, and unverifiable locators or quotes are dropped. A second
 pass then checks typos, verbatim quotations, journal-page locators, counts,
 and (unless `--no-verify`) claims against the article. See [Accuracy check](#accuracy-check).
 5. **Video Script** — a table of about 10 rows pairing spoken narration with a
-   short image cue, ending `and I'll see you next time.`
+   short image cue, ending `and I'll see you next time.` Pass
+   `--no-video-script` to leave this table out. See
+   [Omitting the on-camera video script](#omitting-the-on-camera-video-script).
 
 The Word file for that post (`VV_AA (MmmYY) Author.AI.docx`, or whatever path
 you pass to `--docx`) stays the main summary only. It does not gain a second
@@ -133,6 +135,27 @@ Optional flags:
 - `--style path/to/style.docx` to replace the built-in house style
 - `--notes "emphasize the linguistic argument"` for a one-off instruction
 - `--no-verify` to skip the model accuracy review and the revision pass. The offline checks still run.
+- `--no-video-script` to omit the on-camera Video Script table. Off by default.
+
+## Omitting the on-camera video script
+
+The default post still includes the on-camera `## Video Script` table and the
+sign-off `and I'll see you next time.` Kyler's Grok bot should keep that
+default.
+
+`--no-video-script` is the opt-in for a ChatGPT reel run. It tells the model
+not to write that table or its sign-off, and it skips the on-camera checks
+(`script-table`, `script-rows`, `script-cells`, `script-signoff`) and the video
+length line. The Takeaway, Q&A, Summary, and the separate Lay Academic script
+are unchanged. The web form has the same checkbox, unchecked by default. The
+Python call is `summarize_pdf(..., include_video_script=False)`.
+
+```bash
+interpreter-summary summarize article.pdf -o summary.md --docx summary.docx --no-video-script
+```
+
+ChatGPT should use this mode and feed the Lay Academic narration into the
+renderer’s `render_package` rows. See [ChatGPT workflow](docs/chatgpt-workflow.md).
 
 ## Accuracy check
 
@@ -156,7 +179,8 @@ Two layers:
    a dropped initial (`from . Robb Smith`), Takeaway length (20–35 words),
    Summary length on the existing page-scaled band (**not** a flat 250–400),
    a video table that is not about 10 complete rows, and a last row that does
-   not end `and I'll see you next time.`
+   not end `and I'll see you next time.` `--no-video-script` skips those
+   video-table checks and the video length line.
 2. **One model review**, using the same xAI client and model. The article is
    sent as text with journal page markers. The PDF is not attached again, so
    xAI does not search the file a second time, and the call uses reasoning

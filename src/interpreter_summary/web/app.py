@@ -55,6 +55,7 @@ async def api_summarize(
     style: UploadFile | None = File(None),
     notes: str = Form(default=""),
     verify: str = Form(default="1"),
+    no_video_script: str = Form(default=""),
 ) -> dict:
     settings = get_settings()
     pdf_bytes = await pdf.read()
@@ -69,6 +70,7 @@ async def api_summarize(
             style_filename=style_filename,
             extra_instructions=notes or None,
             model_verify=verify.strip().lower() not in {"0", "false", "off", "no"},
+            include_video_script=no_video_script.strip().lower() not in {"1", "true", "on", "yes"},
         )
     except PdfError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

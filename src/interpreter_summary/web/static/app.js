@@ -15,6 +15,7 @@ const docxBtn = document.getElementById("docx-btn");
 const layDocxBtn = document.getElementById("lay-docx-btn");
 const checkBtn = document.getElementById("check-btn");
 const verifyInput = document.getElementById("verify-input");
+const noVideoScriptInput = document.getElementById("no-video-script-input");
 const checkReportEl = document.getElementById("check-report");
 
 let lastMarkdown = "";
@@ -66,6 +67,7 @@ form.addEventListener("submit", async (event) => {
   if (styleInput.files[0]) body.append("style", styleInput.files[0]);
   if (notesInput.value.trim()) body.append("notes", notesInput.value.trim());
   body.append("verify", verifyInput.checked ? "1" : "0");
+  body.append("no_video_script", noVideoScriptInput.checked ? "1" : "0");
 
   submitBtn.disabled = true;
   resultEl.hidden = true;

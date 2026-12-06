@@ -33,8 +33,11 @@ from interpreter_summary.pdf_utils import (
 from interpreter_summary.quotes import QuoteReport
 from interpreter_summary.review import (
     REVIEW_SYSTEM_PROMPT,
+    REVISION_SYSTEM_PROMPT,
     build_review_user_prompt,
+    build_revision_user_prompt,
     parse_model_findings,
+    revision_system_prompt,
 )
 from interpreter_summary.samples import SAMPLE_SUMMARY_MARKDOWN, write_sample_pdf
 from interpreter_summary.service import SummaryResult, summarize_pdf
@@ -243,6 +246,20 @@ def test_takeaway_band_and_script_completeness():
     assert any(finding.code == "script-signoff" for finding in video_findings(missing_signoff))
     empty_cell = good.replace("| Cue 4 |", "|  |")
     assert any(finding.code == "script-cells" for finding in video_findings(empty_cell))
+    assert any(finding.code == "script-table" for finding in video_findings("## Video Script\n\nNo table."))
+
+
+def test_no_video_script_mode_does_not_flag_a_missing_table():
+    bare = "# Interpreting Interpreter: Tokens\n\n## The Summary\n\nNo table.\n"
+    required = inspect_draft(bare, _smith_corpus(), article_pages=8)
+    assert any(finding.code == "script-table" for finding in required.open_findings)
+    assert any(line.startswith("video ") for line in required.count_lines)
+    assert any("Sign-off missing" in line for line in required.count_lines)
+
+    skipped = inspect_draft(bare, _smith_corpus(), article_pages=8, include_video_script=False)
+    assert not any(finding.code.startswith("script-") for finding in skipped.open_findings)
+    assert not any(line.startswith("video ") or "Sign-off" in line for line in skipped.count_lines)
+    assert video_findings("## Video Script\n\nNo table.", include_video_script=False) == []
     assert any(finding.code == "script-table" for finding in video_findings("## Video Script\n\nNo table."))
 
 
@@ -507,6 +524,7 @@ def test_cli_writes_the_check_report_beside_the_draft_and_not_in_the_docx(tmp_pa
 
     async def fake_summarize(*args, **kwargs):
         captured["model_verify"] = kwargs["model_verify"]
+        captured["include_video_script"] = kwargs["include_video_script"]
         return SummaryResult(
             markdown=SAMPLE_SUMMARY_MARKDOWN,
             title="Interpreting Interpreter: Tokens, Not Tonnage",
@@ -556,6 +574,7 @@ def test_cli_writes_the_check_report_beside_the_draft_and_not_in_the_docx(tmp_pa
         ]
     )
     assert captured["model_verify"] is False
+    assert captured["include_video_script"] is True
     report = tmp_path / "summary.check.md"
     assert report.read_text(encoding="utf-8").startswith("# Check report")
     assert "Check report" not in output.read_text(encoding="utf-8")
@@ -566,3 +585,64 @@ def test_cli_writes_the_check_report_beside_the_draft_and_not_in_the_docx(tmp_pa
     assert not (tmp_path / "summary - Lay Academic Script.docx").exists()
     stderr = capsys.readouterr().err
     assert "# Check report" in stderr
+
+
+def test_revision_prompt_keeps_the_table_unless_the_mode_omits_it():
+    assert "Video Script" in REVISION_SYSTEM_PROMPT
+    assert "see you next time" in REVISION_SYSTEM_PROMPT.lower()
+    assert revision_system_prompt() == REVISION_SYSTEM_PROMPT
+    omitted = revision_system_prompt(include_video_script=False)
+    assert "Do not add an on-camera Video Script" in omitted
+    assert "The last video row still ends" not in omitted
+    review = build_review_user_prompt(
+        pagination="Printed journal pages are 155–156.",
+        article_text="article",
+        article_truncated=False,
+        draft="draft",
+        open_findings=[],
+        include_video_script=False,
+    )
+    assert "no on-camera Video Script on purpose" in review
+    revision = build_revision_user_prompt(
+        pagination="Printed journal pages are 155–156.",
+        article_text="article",
+        article_truncated=False,
+        draft="draft",
+        findings=[],
+        include_video_script=False,
+    )
+    assert "Do not add an on-camera Video Script" in revision
+    default_revision = build_revision_user_prompt(
+        pagination="p",
+        article_text="a",
+        article_truncated=False,
+        draft="d",
+        findings=[],
+    )
+    assert "Do not add an on-camera Video Script" not in default_revision
+
+
+def test_cli_no_video_script_flag_is_opt_in(tmp_path, monkeypatch, capsys):
+    pdf_path = write_sample_pdf(tmp_path / "article.pdf")
+    seen: list[bool] = []
+
+    async def fake_summarize(*args, **kwargs):
+        seen.append(kwargs["include_video_script"])
+
+        class _Result:
+            markdown = "# Interpreting Interpreter: Tokens\n"
+            lay_markdown = ""
+            check_report = "# Check report\n"
+            page_count = 1
+            model = "grok-4.6"
+
+            def verify_summary_line(self) -> str:
+                return "ok"
+
+        return _Result()
+
+    monkeypatch.setattr("interpreter_summary.cli.summarize_pdf", fake_summarize)
+    main(["summarize", str(pdf_path), "--no-verify"])
+    main(["summarize", str(pdf_path), "--no-video-script", "--no-verify"])
+    assert seen == [True, False]
+    capsys.readouterr()

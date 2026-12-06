@@ -184,23 +184,136 @@ Image Sources list each file, where it came from, and a credit.
 """
 
 
+def omit_on_camera_script_from_style(guide: str) -> str:
+    """Drop on-camera Video Script instructions from a copy of the house style.
+
+    The style file itself is unchanged. Lay Academic instructions stay.
+    """
+    text = guide.replace(
+        "The format since early September 2026 is Takeaway, Q&A, Summary, and a video\nscript table.",
+        "The format since early September 2026 is Takeaway, Q&A, and Summary. "
+        "Do not write an on-camera video script table.",
+    )
+    text = text.replace(
+        "The video script is the spoken version of the same bones,\nnot a second essay.",
+        "Do not write an on-camera video script.",
+    )
+    text = text.replace(
+        "The video script may sound like Kyler talking.",
+        "Do not add an on-camera video script.",
+    )
+    text = text.replace(
+        "First person belongs in the video script. Do not use it in the Takeaway, Q&A,",
+        "Do not use first person in the Takeaway, Q&A,",
+    )
+    text = text.replace(
+        "After the video script, add exactly this HTML comment and nothing else:",
+        "After The Summary, add exactly this HTML comment and nothing else:",
+    )
+    start = text.find("5. **Video Script**")
+    end = text.find("## Lay Academic script")
+    if start != -1 and end > start:
+        text = (
+            text[:start]
+            + "5. **No on-camera Video Script.** Do not write a ## Video Script "
+            + "table or the sign-off. The post ends after The Summary.\n\n"
+            + text[end:]
+        )
+    worked = text.find("## Video Script\n")
+    if worked != -1:
+        fence = text.find("```", worked)
+        if fence != -1:
+            text = text[:worked] + text[fence:]
+    voice = text.rfind("\nVideo voice:")
+    if voice != -1:
+        text = text[:voice].rstrip() + "\n"
+    text = text.replace(
+        "`.AI.docx` stays the Takeaway, Q&A, Summary, and on-camera Video Script only.",
+        "`.AI.docx` stays the Takeaway, Q&A, and Summary only. Do not add an on-camera Video Script.",
+    )
+    return text
+
+
+def system_prompt_without_on_camera_script(text: str = SYSTEM_PROMPT) -> str:
+    """Return a system prompt that does not ask for the on-camera table."""
+    start = text.find("4. Video Script —")
+    end_marker = "Do not put Markdown block quotes inside cells."
+    end = text.find(end_marker, start if start >= 0 else 0)
+    if start < 0 or end < 0:
+        raise ValueError("on-camera Video Script block was not found in the system prompt")
+    end += len(end_marker)
+    text = (
+        text[:start]
+        + "4. Do not write an on-camera Video Script. Do not add a ## Video Script "
+        + "heading, a table with columns #, Text, and Image, or the sign-off. "
+        + "The post ends after The Summary."
+        + text[end:]
+    )
+    replacements = (
+        (
+            "The current format (since early September 2026) has four parts and no Reflection.",
+            "The current format (since early September 2026) has three parts and no Reflection. "
+            "Do not write an on-camera Video Script table or its sign-off.",
+        ),
+        (
+            "add one HTML comment after the video script and nowhere else:",
+            "add one HTML comment after The Summary and nowhere else:",
+        ),
+        (
+            "First person belongs in the video script, not in the Takeaway, Q&A, or Summary.",
+            "Do not use first person in the Takeaway, Q&A, or Summary.",
+        ),
+        (
+            "Never bold bracketed labels in bullet leads, sentences, Q&A answers, or the video script.",
+            "Never bold bracketed labels in bullet leads, sentences, or Q&A answers.",
+        ),
+        (
+            "## The Summary\n\n## Video Script\n\n",
+            "## The Summary\n\n",
+        ),
+    )
+    for old, new in replacements:
+        if old not in text:
+            raise ValueError(f"system prompt marker missing: {old[:80]}")
+        text = text.replace(old, new, 1)
+    return text
+
+
 def build_user_prompt(
     style_text: str | None = None,
     extra_instructions: str | None = None,
     pagination_hint: str | None = None,
     length_hint_text: str | None = None,
+    *,
+    include_video_script: bool = True,
 ) -> str:
     guide = style_text if style_text and style_text.strip() else load_style_text()
+    if not include_video_script:
+        guide = omit_on_camera_script_from_style(guide)
+    if include_video_script:
+        include = (
+            "Include The Takeaway, The Q&A (exactly three questions), The Summary, and a Video Script table."
+        )
+        length_line = (
+            "Follow the Summary band for this article. If you leave it, add one HTML comment after the video script: "
+            "<!-- length-note: why, in one sentence -->. Do not put that explanation in the post."
+        )
+    else:
+        include = "Include The Takeaway, The Q&A (exactly three questions), and The Summary."
+        length_line = (
+            "Follow the Summary band for this article. If you leave it, add one HTML comment after The Summary: "
+            "<!-- length-note: why, in one sentence -->. Do not put that explanation in the post."
+        )
     parts = [
         "Read the attached Interpreter journal article PDF in full.",
         "Output only the finished post. Start with the markdown title. No preamble and no narration of how you read the file.",
         "Write a complete Interpreting Interpreter draft of that article.",
-        "Include The Takeaway, The Q&A (exactly three questions), The Summary, and a Video Script table.",
+        include,
         "End The Summary with As [Surname] concludes (link to \"opening words\"; page N): and a verbatim block quote.",
         "Attribute each claim to the scholar and the model the article names. Match the author’s hedging. Copy quotations verbatim, including verb endings.",
         "Use en dashes in numeric and verse ranges, and curly apostrophes in contractions and possessives.",
         "Summary length excludes locator parentheticals (link to \"…\"; page N) and follows the page-scaled band below.",
-        "Follow the Summary band for this article. If you leave it, add one HTML comment after the video script: <!-- length-note: why, in one sentence -->. Do not put that explanation in the post.",
+        length_line,
         "Do not write a Reflection section.",
         "Do not append a Lay Academic script, a Post Caption, or Image Sources. That script is a separate document.",
     ]
@@ -211,11 +324,22 @@ def build_user_prompt(
     parts.extend(["", "House style and worked examples:", guide.strip()])
     if extra_instructions and extra_instructions.strip():
         parts.extend(["", "Additional instructions from the user:", extra_instructions.strip()])
+    if not include_video_script:
+        parts.extend(
+            [
+                "",
+                "Do not write an on-camera Video Script table, a ## Video Script heading, or the sign-off. "
+                "Ignore any on-camera Video Script still visible in the house style. "
+                "The post ends after The Summary. The Lay Academic script is still a separate document.",
+            ]
+        )
     return "\n".join(parts)
 
 
-def default_system_prompt() -> str:
-    return SYSTEM_PROMPT
+def default_system_prompt(*, include_video_script: bool = True) -> str:
+    if include_video_script:
+        return SYSTEM_PROMPT
+    return system_prompt_without_on_camera_script()
 
 
 LAY_ACADEMIC_SYSTEM_PROMPT = """\

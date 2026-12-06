@@ -35,6 +35,15 @@ def main(argv: list[str] | None = None) -> None:
             "Deterministic checks still run offline."
         ),
     )
+    summarize.add_argument(
+        "--no-video-script",
+        action="store_true",
+        help=(
+            "Omit the on-camera Video Script table and its sign-off. "
+            "The summary and the Lay Academic script are still written. "
+            "Off by default, so the Grok bot keeps the table."
+        ),
+    )
 
     serve = sub.add_parser("serve", help="Start the local web app")
     serve.add_argument("--host", default=None)
@@ -73,6 +82,7 @@ def _summarize(args: argparse.Namespace) -> None:
             style_filename=style_filename,
             extra_instructions=args.notes,
             model_verify=not args.no_verify,
+            include_video_script=not args.no_video_script,
         )
     )
     if args.output:
