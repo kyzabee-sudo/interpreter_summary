@@ -89,6 +89,13 @@ def test_prompts_and_style_guide_describe_the_lay_script():
     assert "Output only the Lay Academic script" in LAY_ACADEMIC_SYSTEM_PROMPT
     assert "hy-er-AT-ik" in LAY_ACADEMIC_SYSTEM_PROMPT
     assert "eighteen thirty-five" in LAY_ACADEMIC_SYSTEM_PROMPT
+    lowered_lay = LAY_ACADEMIC_SYSTEM_PROMPT.lower()
+    assert "every row except the last" in lowered_lay
+    assert "never repeat an image cue on two rows" in lowered_lay
+    assert "title page, abstract or first page" in lowered_lay
+    assert "the last (outro) row" in LAY_ACADEMIC_SYSTEM_PROMPT
+    assert "04 - Camp Meeting 1829 Painting.jpg" in LAY_ACADEMIC_SYSTEM_PROMPT
+    assert "figure or passage" in lowered_lay
     assert " // " in LAY_ACADEMIC_SYSTEM_PROMPT
     assert "credit" in guide.lower()
     assert "NN - Short Desc" in LAY_ACADEMIC_SYSTEM_PROMPT
@@ -147,6 +154,51 @@ def test_split_removes_the_lay_script_from_the_main_post():
     assert lay.startswith("# Copper Tokens: Lay Academic Script")
     assert extract_lay_script("Here is the script.\n\n" + LAY_SAMPLE) == LAY_SAMPLE
     assert extract_lay_script(SAMPLE_SUMMARY_MARKDOWN) == ""
+
+
+def test_image_cue_notes_flag_title_page_and_duplicates():
+    assert lay_script_notes(LAY_SAMPLE) == []
+    titled = LAY_SAMPLE.replace(
+        "Joseph Smith Papers journal page (`02 - Journal Page.jpg`).",
+        "Article title page (`02 - Article Title Page.png`).",
+    )
+    assert "article title page on row 2 (only the last row may use it)" in lay_script_notes(titled)
+    first_page = LAY_SAMPLE.replace(
+        "Church History Library ore sample (`04 - Ore Sample.jpg`).",
+        "The article's first page, title and abstract (`04 - Article First Page.png`).",
+    )
+    assert "article title page on row 4 (only the last row may use it)" in lay_script_notes(first_page)
+    screenshot = LAY_SAMPLE.replace(
+        "Witness formula screenshot (`05 - Witness Formula.png`).",
+        "Article screenshot of the opening (`05 - Article Screenshot.png`).",
+    )
+    cover = LAY_SAMPLE.replace(
+        "Fragment W photograph (`07 - Fragment W.jpg`).",
+        "Article cover (`07 - Article Cover.png`).",
+    )
+    page = LAY_SAMPLE.replace(
+        "Shipping receipt comparison (`08 - Shipping Receipt.jpg`).",
+        "Article page (`08 - Article Page.png`).",
+    )
+    flagged = lay_script_notes(screenshot)
+    flagged += lay_script_notes(cover)
+    flagged += lay_script_notes(page)
+    assert "article title page on row 5 (only the last row may use it)" in flagged
+    assert "article title page on row 7 (only the last row may use it)" in flagged
+    assert "article title page on row 8 (only the last row may use it)" in flagged
+    assert not any("row 10" in note and "title page" in note for note in lay_script_notes(titled))
+    duplicated = LAY_SAMPLE.replace(
+        "Fragment W photograph (`07 - Fragment W.jpg`).",
+        "Church History Library ore sample (`04 - Ore Sample.jpg`).",
+    )
+    assert "same image cue on rows 4, 7" in lay_script_notes(duplicated)
+    repeated_title = LAY_SAMPLE.replace(
+        "Bright copper ingots on Wikimedia (`01 - Bright Copper.jpg`).",
+        "Article title page (`10 - Article Title Page.png`).",
+    )
+    both = lay_script_notes(repeated_title)
+    assert "article title page on row 1 (only the last row may use it)" in both
+    assert "same image cue on rows 1, 10" in both
 
 
 def test_caption_notes_flag_pages_small_words_and_split_names():

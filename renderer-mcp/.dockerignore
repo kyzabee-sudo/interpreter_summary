@@ -6,3 +6,4 @@ sample_benson_row1.mp4
 **/__pycache__
 .env
 tests
+HANDOFF_*.md
