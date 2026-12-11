@@ -13,6 +13,7 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from .config import Config
+from .credits import normalize_credits
 from . import renderer as R
 from . import review as RV
 from .tts_cache import TTSCache, cache_key
@@ -257,8 +258,9 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
     if not pkg.title.strip() or len(pkg.title) > 70: errs.append("title: 1-70 characters")
     if not 1 <= len(pkg.rows) <= MAX_ROWS: errs.append(f"rows: 1-{MAX_ROWS} rows required (got {len(pkg.rows)})")
     if len(files) > MAX_IMAGES: errs.append(f"files: at most {MAX_IMAGES}")
-    if len(pkg.credits) > 320: errs.append("credits: max 320 characters")
-    credit_lines = wrap_lines(pkg.credits, 40)
+    credits_text = normalize_credits(pkg.credits)   # the article title page is the Foundation's own: never "rights unverified"
+    if len(credits_text) > 320: errs.append("credits: max 320 characters")
+    credit_lines = wrap_lines(credits_text, 40)
     if len(credit_lines) > 8: errs.append("credits: too long for the end card (max 8 lines of ~40 characters)")
     if len(pkg.end_card_url) > 40 or len(pkg.series_line) > 40: errs.append("end_card_url / series_line: max 40 characters")
     if len(pkg.pronunciations) > 60 or any(len(k) > 40 or len(v) > 60 or not k.strip() for k, v in pkg.pronunciations.items()):
