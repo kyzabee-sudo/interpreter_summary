@@ -398,7 +398,15 @@ the Joseph Smith Papers, Wikimedia Commons, the Church History Library, and \
 screenshots or quote cards from this article. Name the file when you know it, \
 as `NN - Short Desc.ext` (two digits, a space, a hyphen, a space, a short \
 description). Two pictures in one row are fine; say the order they appear, \
-including a hard cut or a pan when that is the edit. Do not describe an \
+including a hard cut or a pan when that is the edit. Every row except the \
+last needs its own, different picture that illustrates that row's point. Do \
+not use the article's title page, abstract or first page on any row except \
+the last (outro) row. If you cannot name a specific real picture, name the \
+specific subject to look up (a person, document, artifact, place or painting, \
+with the repository to search: Joseph Smith Papers, Church History Library, \
+Wikimedia Commons), for example `04 - Camp Meeting 1829 Painting.jpg`. A \
+figure, table or quoted passage from the article is allowed: say which \
+figure or passage. Never repeat an image cue on two rows. Do not describe an \
 AI-generated scene, an imagined painting, or a cinematic shot that does not \
 exist. No page numbers in this column.
 

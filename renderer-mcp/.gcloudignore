@@ -8,3 +8,4 @@ gcloud_login.log
 tests
 __pycache__
 .frame*
+HANDOFF_*.md

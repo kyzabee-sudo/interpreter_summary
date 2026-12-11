@@ -14,6 +14,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from .config import Config
 from . import renderer as R
+from . import review as RV
 
 log = logging.getLogger("renderer-mcp.package")
 Image.MAX_IMAGE_PIXELS = 80_000_000
@@ -74,6 +75,7 @@ class Package(BaseModel):
     post_caption: str | None = Field(default=None, description="Social post caption (returned with the result).")
     nobreak: list[str] = Field(default_factory=list, description="Names that must never be split across caption lines (longest first).")
     pronunciations: dict[str, str] = Field(default_factory=dict, description="Word -> phonetic respelling for the voice, e.g. {'Asael': 'Ay-sul'}. Captions keep the normal spelling.")
+    allow_repeated_images: bool = Field(default=False, description="Leave false. Only set true when Kyler has said the same picture really should repeat; otherwise a package that reuses one picture (e.g. the article title page) on many shots is rejected.")
 
 
 class PackageError(ValueError):
@@ -164,7 +166,7 @@ class Fetcher:
             self._check_host(url)
             left = self.deadline - time.time()
             if left <= 1: raise PackageError("download time budget exhausted")
-            with httpx.Client(timeout=min(FETCH_TIMEOUT, left), follow_redirects=False, headers={"User-Agent": "renderer-mcp/2"}) as c:
+            with httpx.Client(timeout=min(FETCH_TIMEOUT, left), follow_redirects=False, headers={"User-Agent": "renderer-mcp/3 (+https://github.com/kyzabee-sudo/interpreter_summary; Interpreter Foundation reel renderer) python-httpx"}) as c:
                 with c.stream("GET", url) as r:
                     if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
                         url = urljoin(url, r.headers["location"]); continue
@@ -309,7 +311,10 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
             n, ref = item
             try:
                 b = fetch.resolve(ref, MAX_IMAGE_BYTES); ext, size = decode_image(b)
-                name = f"img_{n:02d}.{ext}"; (job / "images" / name).write_bytes(b); return ref, dict(name=name, size=size), None
+                name = f"img_{n:02d}.{ext}"; (job / "images" / name).write_bytes(b)
+                try: fp = RV.fingerprint(b)
+                except Exception: fp = None
+                return ref, dict(name=name, size=size, fp=fp), None
             except PackageError as e: return ref, None, str(e)
             except Exception as e: return ref, None, f"download failed ({type(e).__name__})"
         def grab_audio(row):
@@ -335,8 +340,22 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
         for i, err in aud_res:
             if err: errs.append(f"row {i} audio: {err}")
         if errs: raise PackageError("; ".join(errs))
+        # --- picture variety: the same picture (e.g. the article title page) on most shots is almost always a mistake ---
+        shot_refs = []
+        for row in rows:
+            r = row["row"]
+            if r.image: shot_refs.append((f"row {row['i']} shot 1", r.image.strip()))
+            for k, sh in enumerate(r.extra_shots, 2):
+                if sh.image: shot_refs.append((f"row {row['i']} shot {k}", sh.image.strip()))
+        hashes = {ref: info["fp"] for ref, info in refs.items() if info and info.get("fp") is not None}
+        variety = RV.image_variety([(l, ref) for l, ref in shot_refs if ref in hashes], hashes)
+        if variety["problems"]:
+            msg = "picture variety: " + "; ".join(variety["problems"])
+            if pkg.allow_repeated_images: warns.append(msg)
+            else: raise PackageError(msg + ". Give each shot its own topical image (see search_images), or set allow_repeated_images only if Kyler asked for the repeat")
+        elif variety["repeated"]: warns.append("some pictures repeat: " + "; ".join(", ".join(r["shots"]) for r in variety["repeated"]))
         meta = dict(job_id=job_id, title=pkg.title.strip(), slug=slugify(pkg.slug or pkg.title), voice=voice, rows=len(rows),
-                    words=total_words, tts_chars=total_chars, warnings=warns, credit_lines=credit_lines)
+                    words=total_words, tts_chars=total_chars, warnings=warns, credit_lines=credit_lines, image_variety=variety)
         return dict(job=job, meta=meta, rows=rows, refs=refs, pkg=pkg)
     except Exception:
         shutil.rmtree(job, ignore_errors=True); raise

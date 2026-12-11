@@ -22,16 +22,27 @@ In that mode the model is told not to write the on-camera table or its sign-off.
 
 ## Feed the Lay Academic narration to the renderer
 
-The reel renderer is [renderer-mcp](../renderer-mcp/README.md). Call `render_package` with one row per Lay Academic table row. Do not build those rows from an on-camera Video Script; this mode does not produce one.
+The reel renderer is [renderer-mcp](../renderer-mcp/README.md). Do not call `render_package` first. Stage the package, wait for a person to approve the script and the pictures, then start the render. `parse_lay_script` maps the Lay Academic table onto the package fields below. Do not build those rows from an on-camera Video Script; this mode does not produce one.
+
+Every row except the last needs its own picture. The article title page, abstract, or first page is for the last (outro) row only.
+
+1. Call `parse_lay_script` with the full Lay Academic script (title, Video Script table, Post Caption, Image Sources). It returns one package row per table row, plus warnings. An image cue is not a picture yet.
+2. Find a real image for every row. Call `search_images` for Wikimedia Commons, or use files the person attaches (Joseph Smith Papers, Church History Library). Put each `https://` URL or `file:<name>` in `rows[].image`, and put the credit lines in `credits`.
+3. Call `stage_package`. It validates the package, including picture variety, and returns `script_for_approval_markdown` plus a picture sheet. It does not voice or render anything.
+4. Show that table and the picture sheet and wait for approval. If the script or the pictures change, call `stage_package` again.
+5. Only after approval, call `start_render` with that `job_id` and `script_approved=true`. Then call `render_job_status` every 30–60 seconds until the job is done.
+6. Call `review_render(job_id)`. Report failed checks and listen-through differences, and give the download link.
+
+`render_package` is still a one-step call. It refuses unless `script_approved=true`, and that flag is only for a script the person has already approved.
 
 | Lay Academic column | `render_package` field |
 | --- | --- |
 | Narration (spoken) | `rows[].narration` (what the voice says) |
-| On-screen caption | `rows[].caption` when the written spelling differs from the narration. Drop the ` / ` and ` // ` card markers; the renderer chunks captions itself. |
-| Image | `rows[].image` as an `https://` URL or an attached file (`file:<name>`), not the short cue text alone |
+| On-screen caption | `rows[].caption` when the written spelling differs from the narration. Drop the ` / ` and ` // ` card markers; the renderer chunks captions itself. `parse_lay_script` does this. |
+| Image | `rows[].image` as an `https://` URL or an attached file (`file:<name>`), not the short cue text alone. `parse_lay_script` keeps the cue in `image_cue` until a real picture replaces it. |
 | Post Caption | `post_caption` |
 | Script title, without the `: Lay Academic Script` suffix | `title` (70 characters or fewer) |
 
 Image credits from the script's Image Sources section go in `credits`. A phonetic spelling that the narration column gives for a name can go in `pronunciations` (`{"Name": "respelling"}`); captions keep the normal spelling. The last Lay Academic row already points viewers at interpreterfoundation.org, which is also the renderer's default `end_card_url`.
 
-Then call `render_job_status` until the job is done. The tool schema and limits are in [renderer-mcp/DEPLOY.md](../renderer-mcp/DEPLOY.md).
+The tool schema and limits are in [renderer-mcp/DEPLOY.md](../renderer-mcp/DEPLOY.md) (Step 3).

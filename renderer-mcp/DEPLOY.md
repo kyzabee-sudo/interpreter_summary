@@ -1,7 +1,5 @@
 # Cloud Run deploy — renderer-mcp
 
-In this repository the server is `renderer-mcp/`. The redeploy commands below were run on the box from `/workspace/renderer-mcp`, the copy that includes `fixtures/benson/images/` and `fixtures/benson/tts_*/`.
-
 - **Deployed:** 2026-12-06 (revision renderer-mcp-00007-djw: OAuth 2.1 + step 2 render_package, flattened schemas)
 - **GCP project:** `boxwood-veld-512615-p5` (display name interpreter-renderer), account kyzabee@gmail.com
 - **Region:** us-central1
@@ -103,3 +101,25 @@ Last live run 2026-12-06: 14/14; 3-row sample → 35.6 s MP4, 1080×1920 h264 + 
 - The Cloud Build default service account (compute SA) needed `roles/cloudbuild.builds.builder` and `roles/run.builder` on the project before the first build worked.
 - Downloads live on the instance's disk. With concurrency 4 the autoscaler started extra instances during the CPU-heavy render and the download hit one without the file (404); concurrency 80 fixed it. If it ever recurs, move job output to object storage.
 - Scale-to-zero: a download link dies if the instance is recycled (idle ~15 min) — fine for the 15-minute link TTL.
+
+## Step 3: staged workflow + review_render (added 2026-12-11, NOT yet deployed)
+Code: `app/review.py` (review), `app/script.py` (Lay Academic parsing, approval table, Commons search), staging in `app/server.py` / `app/package.py`.
+
+Tool order the ChatGPT agent should follow (the server `instructions` say the same):
+1. Summary written **without** the on-camera "my voice" Video Script table (interpreter_summary `--no-video-script`).
+2. `parse_lay_script(markdown)` → title, post_caption, credits, one row per table row, each row's image cue / named files, and warnings (e.g. the article title page used on any row but the last).
+3. Find a different real picture per row: `search_images(query)` (Wikimedia Commons, returns https URLs + licence + credit line) or files the user attaches (Joseph Smith Papers, Church History Library).
+4. `stage_package(package, files)` → validates everything (same checks as before + **picture variety**), saves it, spends no credits, voices/renders nothing. Returns `script_for_approval_markdown` and a picture sheet image. The agent shows this to Kyler and waits.
+5. `start_render(job_id, script_approved=true)` only after Kyler approves → `render_job_status` until done.
+6. `review_render(job_id)` → JSON report + contact sheet + key frames as MCP image content (no download needed).
+
+`render_package` still exists as a one-step call but refuses unless `script_approved=true`.
+
+**Picture variety rule (validate):** with ≥5 image shots, a package is rejected if one picture (perceptual hash, so a resized/re-encoded copy counts as the same) is on >2 shots, or if fewer than 60% of the shots have distinct pictures. `allow_repeated_images=true` downgrades it to a warning. Quote cards are exempt.
+
+**review_render:** runs `renderer/check.py` (1080x1920/h264/30, aac 48k, duration, −14 LUFS/true peak, motion uniformity, captions vs narration, caption ≥1 s, caption layout, logo position, caption/audio sync, letterboxing, end card), plus picture variety, speech pace per row (words/s from the saved TTS data), and a **listen-through**: the MP4's audio is transcribed with ElevenLabs Scribe (`ELEVENLABS_STT_MODEL`, default `scribe_v2`, falls back to `scribe_v1`) and compared word-by-word with the text the voice was given (numbers spoken, respelled names ignored; fails above 8% differing words).
+Needs the **`speech_to_text` permission on the ElevenLabs API key**; the current key lacks it (checked 2026-12-11: HTTP 401 missing_permissions), so on the server the listen-through is reported as `skipped` with that reason and nothing else fails. To turn it on: ElevenLabs dashboard → API keys → the key → enable Speech to Text (a new secret version is not needed if you edit the existing key's permissions). Cost ≈ one minute of Scribe audio per review.
+First call starts the review in a background thread (≈ 10-60 s) and returns `state: running`; call again (long-polls up to 45 s). The result is saved in `<job>/review/review.json`, so repeats are free (`force=true` reruns). Jobs and reviews live in instance memory/disk exactly like renders (about an hour).
+
+Tests: `.venv/bin/python -m pytest tests/test_review.py -q` (offline, 7 tests), `.venv/bin/python tests/review_flow.py` (local MCP end to end, 21 checks, no credits), `tests/package_flow.py` (now passes `script_approved`).
+Redeploy command is unchanged (above). After deploying, hit **Refresh tools** on the plugin in ChatGPT (it caches the tool list) and update the agent instructions (see [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md)).

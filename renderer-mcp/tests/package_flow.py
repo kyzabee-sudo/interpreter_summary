@@ -52,16 +52,16 @@ async def main():
                 # ---- validation errors (no credits spent) ----
                 bad = copy.deepcopy(pkg); bad["rows"][0]["image"] = "https://example.invalid/nope.jpg"; bad["rows"][1]["extra_shots"][0]["at"] = "not in the caption"
                 bad["rows"][2]["image"] = "http://169.254.169.254/computeMetadata/v1/"
-                err, msg = await call(s, "render_package", {"package": bad})
+                err, msg = await call(s, "render_package", {"package": bad, "script_approved": True})
                 check("bad package rejected with clear errors", err and "not in the row's caption" in msg, msg[:200])
                 bad = copy.deepcopy(pkg); bad["rows"][1]["extra_shots"] = []
                 bad["rows"][0]["image"] = "https://example.invalid/nope.jpg"; bad["rows"][2]["image"] = "http://169.254.169.254/computeMetadata/v1/"
-                err, msg = await call(s, "render_package", {"package": bad})
+                err, msg = await call(s, "render_package", {"package": bad, "script_approved": True})
                 check("unreachable + metadata-IP images rejected", err and "nope.jpg" in msg and "169.254.169.254" in msg and ("not a public address" in msg.split("169.254.169.254")[-1] or "https" in msg.split("169.254.169.254")[-1]), msg[:300])
                 big = copy.deepcopy(pkg); big["rows"] = [dict(pkg["rows"][2], narration=("word " * 120).strip(), extra_shots=[]) for _ in range(6)]
-                err, msg = await call(s, "render_package", {"package": big})
+                err, msg = await call(s, "render_package", {"package": big, "script_approved": True})
                 check("character cap enforced", err and "per-job cap" in msg, msg[:160])
-                err, msg = await call(s, "render_package", {"package": {"title": "x", "rows": []}})
+                err, msg = await call(s, "render_package", {"package": {"title": "x", "rows": []}, "script_approved": True})
                 check("empty rows rejected", err and "rows" in msg)
                 err, msg = await call(s, "render_job_status", {"job_id": "0" * 32, "wait_seconds": 0})
                 check("unknown job id", err)
@@ -74,11 +74,11 @@ async def main():
                             r["image"] = r["image"]   # local server serves its own /samples URLs over http (ALLOW_LOCAL_FETCH)
                     buf = io.BytesIO(); Image.new("RGB", (1080, 1920), (40, 90, 100)).save(buf, "JPEG", quality=70)
                     run["rows"][2]["extra_shots"][0]["image"] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
-                t0 = time.time(); err, res = await call(s, "render_package", {"package": run})
+                t0 = time.time(); err, res = await call(s, "render_package", {"package": run, "script_approved": True})
                 check("render_package accepted", not err, res if err else {k: res[k] for k in ("rows", "words", "voice_characters", "warnings")})
                 if err: return
                 jid = res["job_id"]
-                err2, again = await call(s, "render_package", {"package": run})
+                err2, again = await call(s, "render_package", {"package": run, "script_approved": True})
                 check("second concurrent job refused", err2 and "Another render" in again)
                 while True:
                     err, st = await call(s, "render_job_status", {"job_id": jid, "wait_seconds": 30})

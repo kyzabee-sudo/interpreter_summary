@@ -77,6 +77,12 @@ _AUTHOR_LINE_RE = re.compile(
     r"Kyler[ \t]+Rasmussen"
     r"\.?[ \t]*$"
 )
+# Same net as renderer-mcp parse_lay_script: the title page belongs on the outro only.
+_TITLE_PAGE_RE = re.compile(
+    r"title\s*page|first\s*page|title and abstract|article (?:screenshot|cover|page)",
+    re.IGNORECASE,
+)
+_CUE_NORM_RE = re.compile(r"\W+")
 
 
 def lay_academic_docx_path(article: str | Path) -> Path:
@@ -131,9 +137,11 @@ def extract_lay_script(raw: str) -> str:
 
 
 def lay_script_notes(markdown: str) -> list[str]:
-    """Heads-up notes for caption shape, page numbers, and sign-offs.
+    """Heads-up notes for caption shape, page numbers, sign-offs, and image cues.
 
     Image Sources may cite a page. The script above that section may not.
+    The article title page is allowed on the last row only, and an image cue
+    may not be repeated on two rows.
     """
     notes: list[str] = []
     region = _script_region(markdown)
@@ -154,6 +162,7 @@ def lay_script_notes(markdown: str) -> list[str]:
         closing = rows[-1].get("narration", "") + " " + rows[-1].get("caption", "")
         if "interpreterfoundation.org" not in closing.lower() and "interpreter foundation" not in closing.lower():
             notes.append("outro does not point to interpreterfoundation.org")
+    notes.extend(_image_cue_notes(rows))
     return notes
 
 
@@ -288,6 +297,33 @@ def _cell(record: dict[str, str], needle: str) -> str:
         if needle in key:
             return value
     return ""
+
+
+def _normalize_image_cue(image: str) -> str:
+    return _CUE_NORM_RE.sub(" ", image.lower()).strip()
+
+
+def _image_cue_notes(rows: list[dict[str, str]]) -> list[str]:
+    """Flag a title-page cue off the outro, and a cue reused on two rows."""
+    notes: list[str] = []
+    if not rows:
+        return notes
+    last = len(rows)
+    for index, row in enumerate(rows, start=1):
+        if index != last and _TITLE_PAGE_RE.search(row.get("image", "")):
+            notes.append(f"article title page on row {index} (only the last row may use it)")
+    groups: dict[str, list[int]] = {}
+    for index, row in enumerate(rows, start=1):
+        cue = _normalize_image_cue(row.get("image", ""))
+        if not cue:
+            continue
+        groups.setdefault(cue, []).append(index)
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        listed = ", ".join(str(index) for index in indexes)
+        notes.append(f"same image cue on rows {listed}")
+    return notes
 
 
 def _caption_cards(caption: str) -> list[str]:

@@ -1,9 +1,9 @@
 """Thin MCP server (streamable HTTP at /mcp) in front of the fixed Benson row-one render."""
-import asyncio, json, logging, threading, time
+import asyncio, json, logging, os, shutil, threading, time
 from urllib.parse import urlencode
 from typing import Any
 import uvicorn
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image as McpImage
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.requests import Request
@@ -12,6 +12,8 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from .config import Config
 from . import renderer as R
 from . import package as P
+from . import review as RV
+from . import script as S
 from .oauth import OAuthServer
 from .security import AuthMiddleware, sign, signed_url, signing_secret, verify_signed
 
@@ -25,7 +27,11 @@ def build_app(cfg: Config):
     mcp = FastMCP(
         "benson-reel-renderer", stateless_http=True, json_response=True, port=cfg.port, host="0.0.0.0",
         instructions=("Renders Interpreting Interpreter vertical reels (1080x1920, Montserrat boxed captions, IF logo, Daniel voiceover). "
-                      "Use render_package to start a reel from rows of narration + images, then poll render_job_status until done. "
+                      "Workflow in order: (1) the summary/Lay Academic script is written WITHOUT the on-camera 'my voice' Video Script table; "
+                      "(2) parse_lay_script turns the Lay Academic script into package rows and lists the image cues; (3) find a different real picture for every row "
+                      "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
+                      "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
+                      "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
                       "get_sample_package returns a ready 3-row test package. Tools take no file paths or shell input."),
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
@@ -59,44 +65,132 @@ def build_app(cfg: Config):
     _file_schema = {"type": "object", "properties": {"download_url": {"type": "string"}, "file_id": {"type": "string"},
                     "mime_type": {"type": "string"}, "file_name": {"type": "string"}}, "required": ["download_url", "file_id"]}
 
-    @mcp.tool(title="Render a reel package", meta={"openai/fileParams": ["files"], "openai/toolInvocation/invoking": "Checking the package…",
-              "openai/toolInvocation/invoked": "Render started"},
-              annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
-    async def render_package(package: P.Package, files: list[P.FileRef] | None = None) -> dict[str, Any]:
-        """Start rendering a full vertical reel. `package.rows` are the script rows in order; each row has `narration` (what Daniel says),
-        an `image` (https URL, 'file:<file_name>' / 'file:<index>' for an image attached in `files`, or a small data: URI) or a `quote` card,
-        an optional `motion`, optional `extra_shots` that start at a phrase of the row, and optional `caption` if the on-screen text differs.
-        Everything is validated first (text limits, a ~3000-character voice budget, every image downloaded and decoded); problems come back
-        as one clear error. On success it returns a job_id immediately: rendering takes about 3-8 minutes, so call render_job_status(job_id)
-        every 30-60 s until state is 'done' and then give the user the download_url. One job runs at a time."""
-        import os
-        key = os.environ.get("ELEVENLABS_API_KEY", "")
-        needs_tts = any(not r.audio for r in package.rows)
-        if needs_tts and not key:
-            raise RuntimeError("The server has no ElevenLabs key configured.")
-        if not jobs.acquire("package"):
-            raise RuntimeError("Another render is running; wait for it to finish (render_job_status) and try again.")
-        started = False
+    _closed = dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+
+    async def _stage(package: P.Package, files: list[P.FileRef] | None) -> dict:
         try:
-            try:
-                v = await asyncio.to_thread(P.validate, cfg, jobs, package, files or [])
-            except P.PackageError as e:
-                raise ValueError("Package not accepted: " + str(e))
-            meta = v["meta"]
-            if meta["tts_chars"]: jobs.budget(meta["tts_chars"])
-            jobs.jobs[meta["job_id"]] = st = dict(state="queued", progress=0.0, created=time.time(), meta=meta, rows_voiced=0, tts_chars_used=0)
-            threading.Thread(target=P.run_job, args=(cfg, jobs, v, key), daemon=True).start(); started = True
+            v = await asyncio.to_thread(P.validate, cfg, jobs, package, files or [])
         except P.PackageError as e:
             raise ValueError("Package not accepted: " + str(e))
-        finally:
-            if not started: jobs.release()
-        return dict(job_id=meta["job_id"], state="queued", title=meta["title"], rows=meta["rows"], words=meta["words"],
-                    voice_characters=meta["tts_chars"], warnings=meta["warnings"],
-                    next_step="Call render_job_status with this job_id every 30-60 seconds until state is 'done' (usually 3-8 minutes).")
+        meta = v["meta"]; staged = [(j, d) for j, d in jobs.jobs.items() if d["state"] == "staged"]
+        for j, d in sorted(staged, key=lambda x: x[1]["created"])[:max(0, len(staged) - 4)]:   # keep at most 5 staged packages
+            shutil.rmtree(d["v"]["job"], ignore_errors=True); jobs.jobs.pop(j, None)
+        jobs.jobs[meta["job_id"]] = dict(state="staged", progress=0.0, created=time.time(), meta=meta, rows_voiced=0, tts_chars_used=0, v=v)
+        return v
+
+    def _start(job_id: str, key: str) -> dict:
+        st = jobs.jobs.get(job_id)
+        if not st or st["state"] != "staged":
+            raise ValueError("Unknown or already-started job_id: call stage_package again (staged packages are kept about an hour and are lost if the server restarted).")
+        v = st["v"]; meta = v["meta"]
+        if not v["job"].exists(): jobs.jobs.pop(job_id, None); raise ValueError("The staged package expired; call stage_package again.")
+        if meta["tts_chars"] and not key: raise RuntimeError("The server has no ElevenLabs key configured.")
+        if not jobs.acquire("package"):
+            raise RuntimeError("Another render is running; wait for it to finish (render_job_status) and try again.")
+        try:
+            if meta["tts_chars"]: jobs.budget(meta["tts_chars"])
+            st.update(state="queued", created=time.time())
+            threading.Thread(target=P.run_job, args=(cfg, jobs, v, key), daemon=True).start()
+        except P.PackageError as e:
+            jobs.release(); raise ValueError("Package not accepted: " + str(e))
+        except Exception:
+            jobs.release(); raise
+        return dict(job_id=job_id, state="queued", title=meta["title"], rows=meta["rows"], words=meta["words"], voice_characters=meta["tts_chars"],
+                    warnings=meta["warnings"], next_step="Call render_job_status with this job_id every 30-60 seconds until state is 'done' (usually 3-8 minutes).")
+
+    @mcp.tool(title="Parse a Lay Academic script", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    def parse_lay_script(markdown: str) -> dict[str, Any]:
+        """Step 2. Paste the full Lay Academic script (title line, Video Script table, Post Caption, Image Sources). Returns the title, post_caption, credits and
+        one package row per table row (narration, caption only when it differs), plus each row's image cue and any `image_files` named in it. Nothing is
+        rendered or voiced. Image cues are NOT pictures: you must find a real, different picture for every row (search_images, or files the user attached)
+        and put it in rows[].image. The warnings flag the article title page used on any row except the last."""
+        if len(markdown) > 60000: raise ValueError("script too long")
+        out = S.parse_lay_script(markdown)
+        if not out["rows"]: raise ValueError("No Video Script table found. Expected | # | Narration (spoken) | On-screen caption | Image | rows.")
+        return out
+
+    @mcp.tool(title="Search public-domain images", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+    async def search_images(query: str, limit: int = 8) -> dict[str, Any]:
+        """Search Wikimedia Commons for a picture to use on a row. Returns https `image_url`s (at most 1600 px wide, usable directly as rows[].image),
+        size, licence and a ready-made credit line to add to package.credits. Use specific queries ('Camp meeting 1829 painting', 'Thomas Paine portrait').
+        Joseph Smith Papers / Church History Library images are not searchable here: ask the user to attach those files."""
+        q = " ".join(query.split())[:120]
+        if not q: raise ValueError("query is empty")
+        try: res = await asyncio.to_thread(S.search_commons, q, max(1, min(int(limit or 8), 15)))
+        except Exception as e: raise RuntimeError(f"Wikimedia Commons search failed ({type(e).__name__}); try again or attach a file instead")
+        return dict(query=q, results=res, note="Check the picture really matches the narration; add each credit line to package.credits (max ~320 characters in total).")
+
+    _pkg_hint = ("`package.rows` are the script rows in order; each row has `narration` (what Daniel says), an `image` (https URL, 'file:<file_name>' / 'file:<index>' "
+                 "for an image attached in `files`, or a small data: URI) or a `quote` card, an optional `motion`, optional `extra_shots` that start at a phrase of the row, "
+                 "and optional `caption` if the on-screen text differs. Use a different picture on almost every shot: a package that repeats one picture (such as the article "
+                 "title page) on most shots is rejected.")
+
+    @mcp.tool(title="Stage a reel package for approval", meta={"openai/fileParams": ["files"], "openai/toolInvocation/invoking": "Checking the package…",
+              "openai/toolInvocation/invoked": "Package staged"}, structured_output=False,
+              description=("Step 4. Validates the whole package (text limits, voice budget, every image downloaded and decoded, picture variety) and saves it, but does NOT voice "
+                           "or render anything and spends no ElevenLabs credits. " + _pkg_hint + " Returns a job_id, the script table (narration, caption, picture per shot) and a "
+                           "picture sheet. SHOW THE TABLE TO THE USER and wait for their approval (and any edits: stage again) before calling start_render."),
+              annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def stage_package(package: P.Package, files: list[P.FileRef] | None = None) -> list:
+        v = await _stage(package, files); meta = v["meta"]
+        info = dict(job_id=meta["job_id"], state="staged", title=meta["title"], rows=meta["rows"], words=meta["words"], voice_characters=meta["tts_chars"],
+                    warnings=meta["warnings"], image_variety=meta["image_variety"],
+                    script_for_approval_markdown=S.handout_markdown(meta, v["rows"], v["refs"]),
+                    next_step="Show script_for_approval_markdown (and the picture sheet) to the user and ask for approval. Only after they approve, call start_render with this job_id and script_approved=true.")
+        sheet = await asyncio.to_thread(S.image_sheet, v["job"], v["rows"], v["refs"])
+        return [json.dumps(info, ensure_ascii=False), McpImage(data=sheet, format="jpeg")]
+
+    @mcp.tool(title="Start rendering a staged package", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def start_render(job_id: str, script_approved: bool = False) -> dict[str, Any]:
+        """Step 5. Voices (ElevenLabs Daniel) and renders a package saved by stage_package. Set script_approved=true ONLY after the user has seen the script table
+        from stage_package and approved it in this conversation; otherwise it refuses. Returns immediately; poll render_job_status every 30-60 s. One job runs at a time."""
+        if not script_approved:
+            raise ValueError("Not started: show the user the script table from stage_package and get their approval first, then call start_render with script_approved=true.")
+        if not R.JOB_ID_RE.match(job_id or ""): raise ValueError("bad job_id")
+        return _start(job_id, os.environ.get("ELEVENLABS_API_KEY", ""))
+
+    @mcp.tool(title="Render a reel package (one step)", meta={"openai/fileParams": ["files"], "openai/toolInvocation/invoking": "Checking the package…",
+              "openai/toolInvocation/invoked": "Render started"},
+              description=("Stage and start in one call. Prefer stage_package + start_render. Refuses unless script_approved=true, which you may set only when the user has already "
+                           "seen and approved this exact script table. " + _pkg_hint + " Returns a job_id; poll render_job_status every 30-60 s until 'done'."),
+              annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def render_package(package: P.Package, files: list[P.FileRef] | None = None, script_approved: bool = False) -> dict[str, Any]:
+        if not script_approved:
+            raise ValueError("Not started: call stage_package first, show the user the script table, and only after they approve call start_render (or pass script_approved=true here).")
+        key = os.environ.get("ELEVENLABS_API_KEY", "")
+        if any(not r.audio for r in package.rows) and not key: raise RuntimeError("The server has no ElevenLabs key configured.")
+        v = await _stage(package, files)
+        try: return _start(v["meta"]["job_id"], key)
+        except Exception:
+            shutil.rmtree(v["job"], ignore_errors=True); jobs.jobs.pop(v["meta"]["job_id"], None); raise
+
+    reviews = RV.Reviews(cfg)
+
+    @mcp.tool(title="Review a finished render", structured_output=False,
+              annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+    async def review_render(job_id: str, wait_seconds: int = 40, max_frames: int = 6, force: bool = False) -> list:
+        """Step 6. Look-through and listen-through of a finished render, over MCP (no download needed). Runs layout, loudness, caption/audio sync, logo, end-card and
+        picture-variety checks, checks the speech pace, and transcribes the audio and compares it with the script the voice was given (when the ElevenLabs key allows
+        speech-to-text). Returns a JSON report plus a contact sheet and key frames as images. First call starts the review (about 30-90 s): if it says state 'running',
+        call again. Report the failed checks and the listen-through differences to the user; pronunciation taste and picture relevance still need their own look."""
+        if not R.JOB_ID_RE.match(job_id or ""): raise ValueError("bad job_id")
+        st = jobs.jobs.get(job_id)
+        if st and st["state"] not in ("done",): raise ValueError(f"That job is {st['state']}; review it after render_job_status says 'done'.")
+        if not (cfg.jobs_dir / job_id / "meta.json").exists(): raise ValueError("Unknown job_id or the render is gone (jobs are kept about an hour and are lost if the server restarted).")
+        rv = reviews.start(job_id, os.environ.get("ELEVENLABS_API_KEY", ""), force=bool(force))
+        end = time.time() + max(0, min(int(wait_seconds or 0), 45))
+        while rv["state"] == "running" and time.time() < end: await asyncio.sleep(1)
+        if rv["state"] == "running": return [json.dumps(dict(job_id=job_id, state="running", elapsed_seconds=round(time.time() - rv["started"]), next_step="Call review_render again in 20-30 seconds."))]
+        if rv["state"] == "failed": raise RuntimeError("review failed: " + rv.get("error", "unknown"))
+        res = rv["result"]
+        frames = await asyncio.to_thread(RV.images_for_reply, cfg, job_id, max(0, min(int(max_frames), 24)))
+        out: list = [json.dumps(dict(state="done", **{k: v for k, v in res.items() if k not in ("frames",)}, images_attached=[f[0] for f in frames]), ensure_ascii=False)]
+        out += [McpImage(data=b, format="jpeg") for _, b in frames]
+        return out
 
     @mcp.tool(title="Render job status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     async def render_job_status(job_id: str, wait_seconds: int = 20) -> dict[str, Any]:
-        """Progress of a render_package job. Waits up to `wait_seconds` (0-45) for it to finish. When state is 'done' the result has a
+        """Progress of a render job (from start_render or render_package). Waits up to `wait_seconds` (0-45) for it to finish. When state is 'done' the result has a
         fresh private download_url (valid 15 minutes; call again for a new one), duration, rows and word count. state 'failed' has the error."""
         st = jobs.jobs.get(job_id)
         if not st:
@@ -115,7 +209,8 @@ def build_app(cfg: Config):
         elif st["state"] == "failed":
             out["error"] = st.get("error")
         else:
-            out["next_step"] = "Still working; call render_job_status again in 30-60 seconds."
+            out["next_step"] = ("Staged only, nothing is voiced or rendered yet: get the user's approval of the script table, then call start_render."
+                                if st["state"] == "staged" else "Still working; call render_job_status again in 30-60 seconds.")
         return out
 
     sample_imgs = sorted(p.name for p in (cfg.fixture_dir / "images").glob("*") if p.suffix.lower() in (".jpg", ".png"))
@@ -177,11 +272,12 @@ def build_app(cfg: Config):
             if isinstance(x, list): return [walk(v) for v in x]
             return x
         return walk(schema)
-    t = mcp._tool_manager.get_tool("render_package")
-    sch = _simplify(_inline(t.parameters))
-    sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description":
-        "Images (or override audio) attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
-    t.parameters = sch
+    for tool_name in ("render_package", "stage_package"):
+        t = mcp._tool_manager.get_tool(tool_name)
+        sch = _simplify(_inline(t.parameters))
+        sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description":
+            "Images (or override audio) attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
+        t.parameters = sch
 
     async def healthz(_: Request) -> Response:
         return JSONResponse({"ok": True})

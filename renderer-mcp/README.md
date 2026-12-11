@@ -1,9 +1,9 @@
 # renderer-mcp — MCP server in front of the Interpreting Interpreter reel renderer
 
 Step 2 (full reels from a validated package, Daniel TTS on the server, job pattern): see **DEPLOY.md → Step 2** for the tool schema, image rules and an example prompt.
-Tools: `render_package`, `render_job_status`, `get_sample_package`, plus the step-1 tools below.
+Tools: `parse_lay_script`, `search_images`, `stage_package`, `start_render`, `render_job_status`, `review_render`, `render_package` (one-step, needs `script_approved`), `get_sample_package`, plus the step-1 tools below. Step 3 (staged workflow, review_render, picture-variety rule): see **DEPLOY.md → Step 3**.
 
-When ChatGPT drafts the article first, run the summarizer with `--no-video-script` (`summarize_pdf(..., include_video_script=False)`). That leaves out the on-camera Video Script table. The narration for `render_package` rows is the Lay Academic script: each row's **Narration (spoken)** cell is that row's `narration`. See [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md).
+When ChatGPT drafts the article first, run the summarizer with `--no-video-script` (`summarize_pdf(..., include_video_script=False)`). That leaves out the on-camera Video Script table. The narration for the staged tools is the Lay Academic script. See [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md).
 
 A ChatGPT workspace agent (or any MCP client) can call two tools:
 
@@ -31,7 +31,8 @@ No shell, no paths, no parameters: the tool schemas have empty `properties`. One
 | `FIXTURE_AUDIO` | no | `xai` (default) or `daniel` |
 | `RENDER_JOBS` | no | parallel frame workers, default min(4, CPUs) |
 | `RENDER_TIMEOUT_SECONDS` | no | default 600 |
-| `ELEVENLABS_API_KEY` | no | reserved for step 2; step 1 only reports whether it is set (never its value) |
+| `ELEVENLABS_API_KEY` | no | Daniel TTS and the `review_render` listen-through (ElevenLabs Scribe). The key needs the `speech_to_text` permission; without it that one check is skipped. The value is never returned by a tool. |
+| `ELEVENLABS_STT_MODEL` | no | Listen-through model. Default `scribe_v2`; falls back to `scribe_v1`. |
 | `PORT`, `JOBS_DIR`, `EXTRA_ALLOWED_HOSTS` | no | 3000, /tmp/renderer-jobs |
 | `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_JWKS_URL` (or `OAUTH_PUBLIC_KEY_PEM`), `OAUTH_AUDIENCE`, `OAUTH_REQUIRED_SCOPE` | no | OAuth 2.1 resource-server mode, additive to the bearer token |
 `*` or OAuth settings, or `ALLOW_NO_AUTH=1` (local testing only; the server refuses to start with no auth otherwise).
