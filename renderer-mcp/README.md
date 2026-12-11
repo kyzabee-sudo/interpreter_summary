@@ -3,8 +3,6 @@
 Step 2 (full reels from a validated package, Daniel TTS on the server, job pattern): see **DEPLOY.md → Step 2** for the tool schema, image rules and an example prompt.
 Tools: `parse_lay_script`, `search_images`, `stage_package`, `start_render`, `render_job_status`, `review_render`, `render_package` (one-step, needs `script_approved`), `get_sample_package`, plus the step-1 tools below. Step 3 (staged workflow, review_render, picture-variety rule): see **DEPLOY.md → Step 3**.
 
-When ChatGPT drafts the article first, run the summarizer with `--no-video-script` (`summarize_pdf(..., include_video_script=False)`). That leaves out the on-camera Video Script table. The narration for the staged tools is the Lay Academic script. See [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md).
-
 A ChatGPT workspace agent (or any MCP client) can call two tools:
 
 | Tool | Args | What it does |
@@ -17,7 +15,7 @@ No shell, no paths, no parameters: the tool schemas have empty `properties`. One
 ## What is wrapped
 - **Renderer** = `renderer/render.py` (+ `check.py`, fonts, logo), a vendored copy of `/workspace/cvt/tools/video/` (the generic port of the Benson v5 renderer; Pillow frames → ffmpeg, 1080×1920, 30 fps, narration mastered to −14 LUFS). Unmodified. Fixed command (`app/renderer.py`):
   `python renderer/render.py <job>/project.json --out <job>/out --name benson_row1 --jobs N`
-- **Fixture** = `fixtures/benson/`: `project.json` + `script.json` + `images/` from `/workspace/elevenlabs_trial/benson/` (identical to the Benson "codex-v1/v5 port" project), `tts_xai/` = saved xAI "leo" voiceover from `interpreter-articles/70_12_Benson/video_v5/tts` (**default "saved audio"**), `tts_daniel/` = saved ElevenLabs Daniel clips (`FIXTURE_AUDIO=daniel`). The audio choice is a server env var, never a tool argument. This public checkout commits the JSON only; `images/`, `tts_xai/`, and `tts_daniel/` are not in git (see `fixtures/benson/README.md`).
+- **Fixture** = `fixtures/benson/`: `project.json` + `script.json` + `images/` from `/workspace/elevenlabs_trial/benson/` (identical to the Benson "codex-v1/v5 port" project), `tts_xai/` = saved xAI "leo" voiceover from `interpreter-articles/70_12_Benson/video_v5/tts` (**default "saved audio"**), `tts_daniel/` = saved ElevenLabs Daniel clips (`FIXTURE_AUDIO=daniel`). The audio choice is a server env var, never a tool argument.
 - "Row one" = first script row (opening ~12 s: Asael Smith / Age of Reason, 3 shots) + the 3 s end card ≈ 14.6 s. The server derives a one-row project (row-1 script, row-1 scenes, row-1 audio) inside the job folder; the saved project files are never modified.
 
 ## Config (env vars)
@@ -26,13 +24,13 @@ No shell, no paths, no parameters: the tool schemas have empty `properties`. One
 | `MCP_AUTH_TOKEN` | yes* | ≥24 chars. Bearer token for `/mcp`. `openssl rand -hex 32` |
 | `PUBLIC_BASE_URL` | yes (cloud) | e.g. `https://renderer.example.com`; used for download links and Host allow-list |
 | `SIGNING_SECRET` | no | HMAC key for download links; default derived from the token |
-| `DOWNLOAD_TTL_SECONDS` | no | default 900 |
+| `DOWNLOAD_TTL_SECONDS` | no | default 604800 (7 days). Links only survive scale-to-zero/restarts when `GCS_BUCKET` is set |
+| `GCS_BUCKET` | no | private Cloud Storage bucket; finished MP4s + meta.json are uploaded to `jobs/<job_id>/` and `/downloads` falls back to it when the local job folder is gone. Empty = local-only (dev/tests). Uses the service account's default credentials |
 | `JOB_RETENTION_SECONDS` | no | default 3600; old job folders are deleted on the next render |
 | `FIXTURE_AUDIO` | no | `xai` (default) or `daniel` |
 | `RENDER_JOBS` | no | parallel frame workers, default min(4, CPUs) |
 | `RENDER_TIMEOUT_SECONDS` | no | default 600 |
-| `ELEVENLABS_API_KEY` | no | Daniel TTS and the `review_render` listen-through (ElevenLabs Scribe). The key needs the `speech_to_text` permission; without it that one check is skipped. The value is never returned by a tool. |
-| `ELEVENLABS_STT_MODEL` | no | Listen-through model. Default `scribe_v2`; falls back to `scribe_v1`. |
+| `ELEVENLABS_API_KEY` | no | reserved for step 2; step 1 only reports whether it is set (never its value) |
 | `PORT`, `JOBS_DIR`, `EXTRA_ALLOWED_HOSTS` | no | 3000, /tmp/renderer-jobs |
 | `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_JWKS_URL` (or `OAUTH_PUBLIC_KEY_PEM`), `OAUTH_AUDIENCE`, `OAUTH_REQUIRED_SCOPE` | no | OAuth 2.1 resource-server mode, additive to the bearer token |
 `*` or OAuth settings, or `ALLOW_NO_AUTH=1` (local testing only; the server refuses to start with no auth otherwise).

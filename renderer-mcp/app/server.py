@@ -7,7 +7,8 @@ from mcp.server.fastmcp import FastMCP, Image as McpImage
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import iterate_in_threadpool
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from .config import Config
 from . import renderer as R
@@ -15,6 +16,7 @@ from . import package as P
 from . import review as RV
 from . import script as S
 from .oauth import OAuthServer
+from .storage import ArtifactStore
 from .security import AuthMiddleware, sign, signed_url, signing_secret, verify_signed
 
 log = logging.getLogger("renderer-mcp")
@@ -36,7 +38,9 @@ def build_app(cfg: Config):
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
     )
-    jobs = P.Jobs(cfg)
+    store = ArtifactStore(cfg)
+    jobs = P.Jobs(cfg, store)
+    if store.enabled: threading.Thread(target=store.selfcheck, daemon=True).start()
 
     @mcp.tool(title="Renderer status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def renderer_status() -> dict[str, Any]:
@@ -55,7 +59,7 @@ def build_app(cfg: Config):
         if not jobs.acquire("row-one"):
             raise RuntimeError("A render is already running; try again in a minute.")
         try:
-            info = await asyncio.to_thread(R.render_row_one, cfg)
+            info = await asyncio.to_thread(R.render_row_one, cfg, store)
         finally:
             jobs.release()
         url, exp = signed_url(cfg, secret, info["job_id"])
@@ -191,10 +195,18 @@ def build_app(cfg: Config):
     @mcp.tool(title="Render job status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     async def render_job_status(job_id: str, wait_seconds: int = 20) -> dict[str, Any]:
         """Progress of a render job (from start_render or render_package). Waits up to `wait_seconds` (0-45) for it to finish. When state is 'done' the result has a
-        fresh private download_url (valid 15 minutes; call again for a new one), duration, rows and word count. state 'failed' has the error."""
+        fresh private download_url (valid for the configured link lifetime, 7 days by default; call again for a new one), duration, rows and word count. state 'failed' has the error."""
         st = jobs.jobs.get(job_id)
+        if not st and R.JOB_ID_RE.match(job_id or "") and store.enabled:  # server restarted: finished jobs are still in GCS
+            gm = await asyncio.to_thread(store.get_meta, job_id)
+            if gm and gm.get("file"):
+                url, _ = signed_url(cfg, secret, job_id)
+                return dict(job_id=job_id, state="done", progress=1.0, title=gm.get("title"), rows=gm.get("rows"), words=gm.get("words"),
+                            warnings=gm.get("warnings", []), download_url=url, expires_in_seconds=cfg.download_ttl, file_name=gm["file"],
+                            duration_seconds=gm.get("duration_seconds"), width=gm.get("width"), height=gm.get("height"),
+                            size_bytes=gm.get("size_bytes"), audio_codec=gm.get("audio_codec"))
         if not st:
-            raise ValueError("Unknown job_id (jobs are kept about an hour, and are lost if the server restarted).")
+            raise ValueError("Unknown job_id (running jobs are lost if the server restarted; finished renders are kept for 8 days when cloud storage is configured, otherwise about an hour).")
         end = time.time() + max(0, min(int(wait_seconds or 0), 45))
         while st["state"] not in ("done", "failed") and time.time() < end:
             await asyncio.sleep(1)
@@ -291,15 +303,29 @@ def build_app(cfg: Config):
         if not R.JOB_ID_RE.match(job_id) or not verify_signed(secret, job_id, q.get("exp", ""), q.get("sig", "")):
             return JSONResponse({"error": "invalid or expired link"}, status_code=403)
         jd = cfg.jobs_dir / job_id; name = f"{R.OUTPUT_NAME}.mp4"; dl_name = f"benson_row1_{job_id[:8]}.mp4"
+        hdrs = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        meta = None
         try:
-            meta = json.loads((jd / "meta.json").read_text()); name = meta.get("file") or name; dl_name = meta.get("file") or dl_name
+            meta = json.loads((jd / "meta.json").read_text())
         except Exception:
             pass
-        f = jd / name
-        if "/" in name or not f.is_file():
+        if meta is None and store.enabled:  # local job folder is gone (scale-to-zero, restart, retention): ask GCS
+            meta = await asyncio.to_thread(store.get_meta, job_id)
+        if meta:
+            name = meta.get("file") or name; dl_name = meta.get("file") or dl_name
+        if "/" in name or "\\" in name:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return FileResponse(f, media_type="video/mp4", filename=dl_name,
-                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        f = jd / name
+        if f.is_file():
+            return FileResponse(f, media_type="video/mp4", filename=dl_name, headers=hdrs)
+        if store.enabled:
+            found = await asyncio.to_thread(store.open_blob, job_id, name)
+            if found:
+                blob, size = found
+                h = {**hdrs, "Content-Disposition": f'attachment; filename="{dl_name}"'}
+                if size is not None: h["Content-Length"] = str(size)
+                return StreamingResponse(iterate_in_threadpool(store.iter_blob(blob)), media_type="video/mp4", headers=h)
+        return JSONResponse({"error": "not found"}, status_code=404)
 
     oauth = None
     if cfg.builtin_oauth:

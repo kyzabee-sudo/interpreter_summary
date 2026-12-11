@@ -218,8 +218,8 @@ def decode_image(b: bytes) -> tuple[str, tuple[int, int]]:
 
 # ---------------------------------------------------------------- job manager
 class Jobs:
-    def __init__(self, cfg: Config):
-        self.cfg = cfg; self.lock = threading.Lock(); self.busy: str | None = None; self.jobs: dict[str, dict] = {}
+    def __init__(self, cfg: Config, store=None):
+        self.cfg = cfg; self.store = store; self.lock = threading.Lock(); self.busy: str | None = None; self.jobs: dict[str, dict] = {}
         self.day = time.strftime("%Y-%m-%d"); self.chars_today = 0
         self.max_chars = int(os.environ.get("MAX_TTS_CHARS_PER_JOB", "3000"))
         self.max_day = int(os.environ.get("MAX_TTS_CHARS_PER_DAY", "15000"))
@@ -506,6 +506,7 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
         info = R._probe(final)
         meta.update(file=final.name, **info, render_seconds=round(time.time() - t0, 1), tts_chars_used=used)
         (job / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        if jobs.store is not None: jobs.store.upload_job(job, meta["job_id"], final.name)  # best effort; links then survive scale-to-zero
         st.update(state="done", progress=1.0, result=info, finished=time.time())
         log.info("package job %s done: %.1fs video, %d chars, %.0fs", meta["job_id"], info["duration_seconds"], used, time.time() - t0)
     except Exception as e:
