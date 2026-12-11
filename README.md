@@ -37,16 +37,18 @@ The Word file for that post (`VV_AA (MmmYY) Author.AI.docx`, or whatever path
 you pass to `--docx`) stays the main summary only. It does not gain a second
 script.
 
-## Lay Academic script
+## Video Script (separate file)
 
-A separate file, `<article> - Lay Academic Script.docx`, is written in the same
+This script was formerly called the Lay Academic script.
+
+A separate file, `<article> - Video Script.docx`, is written in the same
 folder. For `70_09 (Nov26) Gee.AI.docx` the script is
-`70_09 (Nov26) Gee - Lay Academic Script.docx`. The CLI writes it when you pass
-`-o` or `--docx`. The web app offers **Download lay script**.
+`70_09 (Nov26) Gee - Video Script.docx`. The CLI writes it when you pass
+`-o` or `--docx`. The web app offers **Download video script**.
 
 It is an alternate narration for a lay college graduate: academic tone, formal
 wording, ten rows by default. It does not use Interpreting Interpreter branding
-or the on-camera sign-off. The title is the topic plus `: Lay Academic Script`.
+or the on-camera sign-off. The title is the topic plus `: Video Script`.
 The table has four columns: `#`, `Narration (spoken)`, `On-screen caption`,
 and `Image`. A **Post Caption** section reads
 `Interpreting Interpreter: [Title]`, with no author. An **Image Sources**
@@ -146,7 +148,7 @@ default.
 `--no-video-script` is the opt-in for a ChatGPT reel run. It tells the model
 not to write that table or its sign-off, and it skips the on-camera checks
 (`script-table`, `script-rows`, `script-cells`, `script-signoff`) and the video
-length line. The Takeaway, Q&A, Summary, and the separate Lay Academic script
+length line. The Takeaway, Q&A, Summary, and the separate Video Script
 are unchanged. The web form has the same checkbox, unchecked by default. The
 Python call is `summarize_pdf(..., include_video_script=False)`.
 
@@ -154,7 +156,7 @@ Python call is `summarize_pdf(..., include_video_script=False)`.
 interpreter-summary summarize article.pdf -o summary.md --docx summary.docx --no-video-script
 ```
 
-ChatGPT should use this mode and feed the Lay Academic narration into the
+ChatGPT should use this mode and feed the Video Script narration into the
 renderer’s `render_package` rows. See [ChatGPT workflow](docs/chatgpt-workflow.md).
 
 ## Accuracy check

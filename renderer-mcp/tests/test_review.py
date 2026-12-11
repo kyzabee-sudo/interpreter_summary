@@ -7,11 +7,11 @@ sys.path.insert(0, str(ROOT))
 from app import review as RV, script as S
 from app.config import Config
 
-LAY = """# Copper Tokens: Lay Academic Script
+LAY = """# Copper Tokens: Video Script
 
 Alternate script for A. Sample Scholar, "Copper", Interpreter 99.
 
-## Video Script (Lay Academic Version)
+## Video Script
 
 | # | Narration (spoken) | On-screen caption | Image |
 | --- | --- | --- | --- |
@@ -39,6 +39,27 @@ def test_parse_lay_script():
     assert [x["title_page_cue"] for x in r["rows"]] == [False, True, True]
     assert any("title page" in w and "[2, 3]" in w for w in r["warnings"])        # title page on row 2, not only the last row
     assert "Wikimedia Commons (public domain)" in r["credits"]
+
+
+@pytest.mark.parametrize("heading", [
+    "# Copper Tokens: Video Script",                       # current label
+    "# Copper Tokens: Lay Academic Script",                # older label, still accepted
+    "# Copper Tokens: Video Script (Lay Academic Version)",
+    "# Copper Tokens \u2013 Video Script",
+    "# Copper Tokens - Lay Academic Script",
+])
+def test_parse_lay_script_accepts_video_script_and_legacy_titles(heading):
+    md = LAY.replace("# Copper Tokens: Video Script", heading)
+    r = S.parse_lay_script(md)
+    assert r["title"] == "Copper Tokens"
+    assert len(r["rows"]) == 3 and r["post_caption"] == "Interpreting Interpreter: Copper Tokens"
+
+
+def test_parse_lay_script_keeps_video_script_inside_a_topic():
+    md = LAY.replace("# Copper Tokens: Video Script", "# Video Scripting in Antiquity")
+    assert S.parse_lay_script(md)["title"] == "Video Scripting in Antiquity"
+    md = LAY.replace("# Copper Tokens: Video Script", "# Video Script")
+    assert S.parse_lay_script(md)["title"] == "Video Script"
 
 
 def test_every_row_title_page_is_flagged():

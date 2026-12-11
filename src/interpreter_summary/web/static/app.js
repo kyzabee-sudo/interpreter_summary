@@ -21,7 +21,7 @@ const checkReportEl = document.getElementById("check-report");
 let lastMarkdown = "";
 let lastCheckReport = "";
 let lastLayMarkdown = "";
-let lastLayFilename = "article - Lay Academic Script.docx";
+let lastLayFilename = "article - Video Script.docx";
 
 function setStatus(message, show = true) {
   statusEl.hidden = !show;
@@ -122,7 +122,7 @@ checkBtn.addEventListener("click", () => {
 
 layDocxBtn.addEventListener("click", async () => {
   if (!lastLayMarkdown) {
-    setStatus("No Lay Academic script was drafted.");
+    setStatus("No Video Script was drafted.");
     return;
   }
   const response = await fetch("/api/export/lay-docx", {
@@ -131,7 +131,7 @@ layDocxBtn.addEventListener("click", async () => {
     body: JSON.stringify({ markdown: lastLayMarkdown, filename: lastLayFilename }),
   });
   if (!response.ok) {
-    setStatus("Could not export the Lay Academic script.");
+    setStatus("Could not export the Video Script.");
     return;
   }
   const blob = await response.blob();

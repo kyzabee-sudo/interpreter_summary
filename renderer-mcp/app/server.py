@@ -78,8 +78,8 @@ def build_app(cfg: Config):
     mcp = FastMCP(
         "benson-reel-renderer", stateless_http=True, json_response=True, port=cfg.port, host="0.0.0.0",
         instructions=("Renders Interpreting Interpreter vertical reels (1080x1920, Montserrat boxed captions, IF logo, Daniel voiceover). "
-                      "Workflow in order: (1) the summary/Lay Academic script is written WITHOUT the on-camera 'my voice' Video Script table; "
-                      "(2) parse_lay_script turns the Lay Academic script into package rows and lists the image cues; (3) find a different real picture for every row "
+                      "Workflow in order: (1) the summary and the Video Script (formerly called the Lay Academic script) are written WITHOUT the on-camera 'my voice' table; "
+                      "(2) parse_lay_script turns the Video Script into package rows and lists the image cues; (3) find a different real picture for every row "
                       "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
                       "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
@@ -151,9 +151,9 @@ def build_app(cfg: Config):
         return dict(job_id=job_id, state="queued", title=meta["title"], rows=meta["rows"], words=meta["words"], voice_characters=meta["tts_chars"],
                     warnings=meta["warnings"], next_step="Call render_job_status with this job_id every 30-60 seconds until state is 'done' (usually 3-8 minutes).")
 
-    @mcp.tool(title="Parse a Lay Academic script", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    @mcp.tool(title="Parse a Video Script", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def parse_lay_script(markdown: str) -> dict[str, Any]:
-        """Step 2. Paste the full Lay Academic script (title line, Video Script table, Post Caption, Image Sources). Returns the title, post_caption, credits and
+        """Step 2. Paste the full Video Script (title line, script table, Post Caption, Image Sources). Older scripts titled 'Lay Academic Script' work too. Returns the title, post_caption, credits and
         one package row per table row (narration, caption only when it differs), plus each row's image cue and any `image_files` named in it. Nothing is
         rendered or voiced. Image cues are NOT pictures: you must find a real, different picture for every row (search_images, or files the user attached)
         and put it in rows[].image. The warnings flag the article title page used on any row except the last."""

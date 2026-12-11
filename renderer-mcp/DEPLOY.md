@@ -103,7 +103,7 @@ Last live run 2026-12-06: 14/14; 3-row sample → 35.6 s MP4, 1080×1920 h264 + 
 - Scale-to-zero: finished MP4s + meta.json are uploaded to the private bucket `gs://boxwood-veld-512615-p5-renderer-artifacts/jobs/<job_id>/` (`GCS_BUCKET`), so 7-day links keep working after the instance is recycled; `/downloads` serves the local file if present, else streams from GCS, and `render_job_status` can re-issue a link for a finished job after a restart. The bucket has uniform access, public access prevention enforced and lifecycle rules that delete `jobs/` after 8 days and `tts-cache/` after 30 days; the runtime SA has `roles/storage.objectAdmin` on it only. Only running jobs are lost on restart.
 
 ## Step 3: staged workflow + review_render (added 2026-12-11, NOT yet deployed)
-Code: `app/review.py` (review), `app/script.py` (Lay Academic parsing, approval table, Commons search), staging in `app/server.py` / `app/package.py`.
+Code: `app/review.py` (review), `app/script.py` (Video Script parsing, approval table, Commons search), staging in `app/server.py` / `app/package.py`.
 
 Tool order the ChatGPT agent should follow (the server `instructions` say the same):
 1. Summary written **without** the on-camera "my voice" Video Script table (interpreter_summary `--no-video-script`).

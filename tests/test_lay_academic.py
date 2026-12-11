@@ -38,11 +38,11 @@ W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
 LAY_SAMPLE = """\
-# Copper Tokens: Lay Academic Script
+# Copper Tokens: Video Script
 
 Alternate script for A. Sample Scholar, “Copper, Covenants, and the Case of the Missing Ingots,” Interpreter 99.
 
-## Video Script (Lay Academic Version)
+## Video Script
 
 | # | Narration (spoken) | On-screen caption | Image |
 | --- | --- | --- | --- |
@@ -73,7 +73,8 @@ def test_prompts_and_style_guide_describe_the_lay_script():
     guide = load_style_text()
     for text in (SYSTEM_PROMPT, guide, LAY_ACADEMIC_SYSTEM_PROMPT, lay_academic_length_hint()):
         lowered = text.lower()
-        assert "lay academic" in lowered
+        assert "video script" in lowered
+        assert "lay academic" not in lowered
         assert "narration (spoken)" in lowered
         assert "7" in text
         assert "interpreterfoundation.org" in lowered
@@ -84,9 +85,9 @@ def test_prompts_and_style_guide_describe_the_lay_script():
         assert "joseph smith papers" in lowered
         assert "wikimedia" in lowered
         assert "church history library" in lowered
-    assert "Do not append a Lay Academic script" in SYSTEM_PROMPT
+    assert "Do not append a Video Script" in SYSTEM_PROMPT
     assert "separate document" in SYSTEM_PROMPT
-    assert "Output only the Lay Academic script" in LAY_ACADEMIC_SYSTEM_PROMPT
+    assert "Output only the Video Script" in LAY_ACADEMIC_SYSTEM_PROMPT
     assert "hy-er-AT-ik" in LAY_ACADEMIC_SYSTEM_PROMPT
     assert "eighteen thirty-five" in LAY_ACADEMIC_SYSTEM_PROMPT
     lowered_lay = LAY_ACADEMIC_SYSTEM_PROMPT.lower()
@@ -106,7 +107,7 @@ def test_prompts_and_style_guide_describe_the_lay_script():
     assert "Interpreting Interpreter: <Topic>" in LAY_ACADEMIC_SYSTEM_PROMPT
     assert "no author" in LAY_ACADEMIC_SYSTEM_PROMPT.lower()
     assert "author line" in LAY_ACADEMIC_SYSTEM_PROMPT.lower()
-    lay_guide = guide.split("## Lay Academic script", 1)[1].split("## In-text references", 1)[0]
+    lay_guide = guide.split("## Video Script (separate file)", 1)[1].split("## In-text references", 1)[0]
     assert "`Interpreting Interpreter: <Topic>`" in lay_guide
     assert "By Kyler Rasmussen`" not in lay_guide
     assert "no author" in lay_guide.lower()
@@ -122,15 +123,15 @@ def test_prompts_and_style_guide_describe_the_lay_script():
     assert "no author" in lay_user.lower()
     assert "By Kyler Rasmussen" not in lay_user
     readme = Path(__file__).resolve().parents[1].joinpath("README.md").read_text(encoding="utf-8")
-    lay_readme = readme.split("## Lay Academic script", 1)[1].split("### Video Images", 1)[0]
+    lay_readme = readme.split("## Video Script (separate file)", 1)[1].split("### Video Images", 1)[0]
     assert "Interpreting Interpreter: [Title]" in lay_readme
     assert "By Kyler Rasmussen" not in lay_readme
     assert "no author" in lay_readme.lower()
     user = build_user_prompt("House style.")
-    assert "Do not append a Lay Academic script" in user
+    assert "Do not append a Video Script" in user
     assert "Do not include a video script" not in user
     hint = length_hint(8)
-    assert "Lay Academic" in hint
+    assert "Video Script" in hint
     assert "see you next time" in hint
     assert "interpreterfoundation.org" in hint
     assert "exactly 10 rows" in hint
@@ -138,10 +139,12 @@ def test_prompts_and_style_guide_describe_the_lay_script():
 
 def test_lay_filename_uses_the_article_stem():
     path = lay_academic_docx_path("articles/70_09 (Nov26) Gee.AI.docx")
-    assert path.as_posix() == "articles/70_09 (Nov26) Gee - Lay Academic Script.docx"
+    assert path.as_posix() == "articles/70_09 (Nov26) Gee - Video Script.docx"
     again = lay_academic_docx_path(path)
     assert again.name == path.name
-    assert lay_academic_docx_path("summary.md").name == "summary - Lay Academic Script.docx"
+    assert lay_academic_docx_path("summary.md").name == "summary - Video Script.docx"
+    # an older "- Lay Academic Script" name is re-based onto the new suffix
+    assert lay_academic_docx_path("Gee - Lay Academic Script.docx").name == "Gee - Video Script.docx"
 
 
 def test_split_removes_the_lay_script_from_the_main_post():
@@ -151,7 +154,7 @@ def test_split_removes_the_lay_script_from_the_main_post():
     assert "Lay Academic" not in main
     assert "Post Caption" not in main
     assert "Narration (spoken)" not in main
-    assert lay.startswith("# Copper Tokens: Lay Academic Script")
+    assert lay.startswith("# Copper Tokens: Video Script")
     assert extract_lay_script("Here is the script.\n\n" + LAY_SAMPLE) == LAY_SAMPLE
     assert extract_lay_script(SAMPLE_SUMMARY_MARKDOWN) == ""
 
@@ -226,12 +229,12 @@ def test_lay_docx_matches_the_four_column_layout():
     data = lay_academic_to_docx(LAY_SAMPLE)
     document = Document(BytesIO(data))
     title = document.paragraphs[0]
-    assert title.text.lstrip().startswith("Copper Tokens: Lay Academic Script")
+    assert title.text.lstrip().startswith("Copper Tokens: Video Script")
     assert "Interpreting Interpreter" not in title.text
     assert all(not run.italic for run in title.runs)
     assert any(run.bold and run.font.size and run.font.size.pt == 16 for run in title.runs)
     headings = {paragraph.text: paragraph for paragraph in document.paragraphs}
-    video = headings["Video Script (Lay Academic Version)"]
+    video = headings["Video Script"]
     assert all(run.italic and not run.bold for run in video.runs if run.text.strip())
     post = headings["Post Caption"]
     assert all(run.bold and not run.italic for run in post.runs if run.text.strip())
@@ -370,7 +373,7 @@ async def test_summarize_keeps_the_lay_script_out_of_the_main_post(tmp_path):
         for item in payload.get("input") or []:
             if item.get("role") == "system" and isinstance(item.get("content"), str):
                 system = item["content"]
-        if "Output only the Lay Academic script" in system:
+        if "Output only the Video Script" in system:
             text = LAY_SAMPLE
             assert payload.get("reasoning") == {"effort": "low"}
             assert "input_file" not in request.content.decode()
@@ -394,7 +397,7 @@ async def test_summarize_keeps_the_lay_script_out_of_the_main_post(tmp_path):
     assert "Lay Academic" not in result.markdown
     assert "Narration (spoken)" not in result.markdown
     assert "see you next time" in result.markdown
-    assert result.lay_markdown.startswith("# Copper Tokens: Lay Academic Script")
+    assert result.lay_markdown.startswith("# Copper Tokens: Video Script")
     assert result.lay_row_count == 10
     assert "on target" in result.lay_length_note
     assert len(seen) == 2
@@ -440,7 +443,7 @@ async def test_no_video_script_drops_the_table_and_still_writes_the_lay_script(t
         for item in payload.get("input") or []:
             if item.get("role") == "system" and isinstance(item.get("content"), str):
                 system = item["content"]
-        text = LAY_SAMPLE if "Output only the Lay Academic script" in system else SAMPLE_SUMMARY_MARKDOWN
+        text = LAY_SAMPLE if "Output only the Video Script" in system else SAMPLE_SUMMARY_MARKDOWN
         if payload.get("stream"):
             event = json.dumps({"type": "response.output_text.delta", "delta": text})
             return httpx.Response(200, text=f"data: {event}\n\ndata: [DONE]\n\n")
@@ -467,7 +470,7 @@ async def test_no_video_script_drops_the_table_and_still_writes_the_lay_script(t
     assert "script-cells" not in result.check_report
     assert "Sign-off missing" not in result.check_report
     assert result.video_length_note == ""
-    assert result.lay_markdown.startswith("# Copper Tokens: Lay Academic Script")
+    assert result.lay_markdown.startswith("# Copper Tokens: Video Script")
     assert result.lay_row_count == 10
     draft = _prompt_blob(seen[0])
     assert "Do not write an on-camera Video Script" in draft
@@ -476,7 +479,7 @@ async def test_no_video_script_drops_the_table_and_still_writes_the_lay_script(t
     assert "5. **Video Script**" not in draft
     assert "Video script: about 10 rows" not in draft
     assert "Narration (spoken)" in draft
-    assert "Output only the Lay Academic script" in _prompt_blob(seen[1])
+    assert "Output only the Video Script" in _prompt_blob(seen[1])
 
 
 def test_cli_writes_the_lay_docx_beside_the_ai_summary(tmp_path, monkeypatch, capsys):
@@ -500,7 +503,7 @@ def test_cli_writes_the_lay_docx_beside_the_ai_summary(tmp_path, monkeypatch, ca
     main(
         ["summarize", str(pdf_path), "--docx", str(docx_path), "--no-verify"]
     )
-    lay_path = tmp_path / "70_09 (Nov26) Gee - Lay Academic Script.docx"
+    lay_path = tmp_path / "70_09 (Nov26) Gee - Video Script.docx"
     assert docx_path.exists()
     assert lay_path.exists()
     main_doc = Document(docx_path)
@@ -510,7 +513,7 @@ def test_cli_writes_the_lay_docx_beside_the_ai_summary(tmp_path, monkeypatch, ca
     assert lay_doc.tables[0].rows[0].cells[1].text == "Narration (spoken)"
     assert "Post Caption" in [paragraph.text for paragraph in lay_doc.paragraphs]
     captured = capsys.readouterr()
-    assert "Lay Academic Script.docx" in captured.out
+    assert "Video Script.docx" in captured.out
     assert "XAI_API_KEY" not in captured.out
     assert "XAI_API_KEY" not in captured.err
 
@@ -526,7 +529,7 @@ def test_export_lay_docx_endpoint_is_separate_from_the_summary_docx():
         json={"markdown": LAY_SAMPLE, "filename": "70_09 (Nov26) Gee.AI.docx"},
     )
     assert lay.status_code == 200
-    assert "Gee - Lay Academic Script.docx" in lay.headers["content-disposition"]
+    assert "Gee - Video Script.docx" in lay.headers["content-disposition"]
     lay_doc = Document(BytesIO(lay.content))
     assert lay_doc.tables[0].rows[0].cells[1].text == "Narration (spoken)"
     summary = client.post("/api/export/docx", json={"markdown": SAMPLE_SUMMARY_MARKDOWN})
@@ -534,3 +537,31 @@ def test_export_lay_docx_endpoint_is_separate_from_the_summary_docx():
     summary_doc = Document(BytesIO(summary.content))
     assert [cell.text for cell in summary_doc.tables[0].rows[0].cells] == ["#", "Text", "Image"]
     assert "Narration (spoken)" not in summary_doc.tables[0].rows[0].cells[1].text
+
+
+LEGACY_LAY_SAMPLE = LAY_SAMPLE.replace("# Copper Tokens: Video Script", "# Copper Tokens: Lay Academic Script", 1).replace(
+    "## Video Script\n", "## Video Script (Lay Academic Version)\n", 1
+)
+
+
+def test_legacy_lay_academic_headings_are_still_recognised():
+    assert LEGACY_LAY_SAMPLE.startswith("# Copper Tokens: Lay Academic Script")
+    assert "## Video Script (Lay Academic Version)" in LEGACY_LAY_SAMPLE
+    combined = SAMPLE_SUMMARY_MARKDOWN.rstrip() + "\n\n" + LEGACY_LAY_SAMPLE
+    main, lay = split_lay_academic(combined)
+    assert "Post Caption" not in main and "Narration (spoken)" not in main
+    assert "## Video Script" in main  # the on-camera table stays in the main post
+    assert lay.startswith("# Copper Tokens: Lay Academic Script")
+    assert extract_lay_script("Here is the script.\n\n" + LEGACY_LAY_SAMPLE) == LEGACY_LAY_SAMPLE
+
+
+def test_video_script_title_is_split_off_and_on_camera_heading_is_not():
+    combined = SAMPLE_SUMMARY_MARKDOWN.rstrip() + "\n\n" + LAY_SAMPLE
+    main, lay = split_lay_academic(combined)
+    assert lay.startswith("# Copper Tokens: Video Script")
+    assert "Post Caption" not in main and "Narration (spoken)" not in main
+    assert "## Video Script" in main
+    # a bare on-camera "## Video Script" heading never starts the separate script
+    main, lay = split_lay_academic(SAMPLE_SUMMARY_MARKDOWN)
+    assert lay == ""
+    assert extract_lay_script(SAMPLE_SUMMARY_MARKDOWN) == ""

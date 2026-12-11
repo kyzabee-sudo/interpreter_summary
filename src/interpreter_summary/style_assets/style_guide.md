@@ -320,10 +320,10 @@ Z”) unless you are quoting.
      “Take a look at the full article…” is also fine. The sentence must end
      with `and I'll see you next time.` Image cue: `Title page`.
 
-## Lay Academic script (separate file)
+## Video Script (separate file)
 
 Do not write this script inside the post. It is a second document, saved as
-`<article> - Lay Academic Script.docx` in the same article folder. The main
+`<article> - Video Script.docx` in the same article folder. The main
 `.AI.docx` stays the Takeaway, Q&A, Summary, and on-camera Video Script only.
 
 The alternate script is for a lay college graduate: academic tone, formal
@@ -332,7 +332,7 @@ relevant. No Interpreting Interpreter branding and no series format in the
 title or the narration. No sign-off. Default to exactly 10 rows (9–12 only if
 the user asks).
 
-Title: `# <Topic>: Lay Academic Script`. One opening sentence may name the
+Title: `# <Topic>: Video Script`. One opening sentence may name the
 author, the article, and the volume. No page numbers in that sentence.
 
 Table header:
@@ -408,7 +408,7 @@ omissions. Never paraphrase inside the quote.
 
 ## What to omit
 
-- A Lay Academic script, a Post Caption, or Image Sources. Those belong in `<article> - Lay Academic Script.docx`, not in this post.
+- A Video Script (the separate narration script), a Post Caption, or Image Sources. Those belong in `<article> - Video Script.docx`, not in this post.
 - A Reflection section, a grade, or “what I find most compelling” in the written sections
 - The boilerplate “This post is a summary of the article…” paragraph
 - An invented URL on the author’s name. Use the placeholder `(link to author page)` in the Summary opening, and do not fill in an address.
