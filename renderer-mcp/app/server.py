@@ -22,6 +22,55 @@ from .security import AuthMiddleware, sign, signed_url, signing_secret, verify_s
 log = logging.getLogger("renderer-mcp")
 
 
+# Cloud Run rejects any HTTP/1 response that carries a Content-Length above 32 MiB ("Response size was too large",
+# client sees a 500). Larger bodies must go out without Content-Length so they are sent with chunked transfer encoding.
+CLOUD_RUN_MAX_CONTENT_LENGTH = 32 * 1024 * 1024
+
+
+def _parse_range(value: str | None, size: int):
+    """Single byte range -> (start, end) inclusive; None if absent/unsupported (send whole file); 'unsatisfiable' -> 416."""
+    if not value or not value.startswith("bytes=") or "," in value:
+        return None
+    spec = value[6:].strip()
+    if "-" not in spec:
+        return None
+    a, b = (x.strip() for x in spec.split("-", 1))
+    try:
+        if a == "":
+            n = int(b)
+            if n <= 0 or size == 0:
+                return "unsatisfiable"
+            return max(size - n, 0), size - 1
+        start = int(a); end = int(b) if b else size - 1
+    except ValueError:
+        return None
+    if start >= size:
+        return "unsatisfiable"
+    if end < start:
+        return None
+    return start, min(end, size - 1)
+
+
+def _video_response(request: Request, size: int, reader, dl_name: str, hdrs: dict) -> Response:
+    """Serve an MP4 (local file or GCS blob) with HEAD and single Range support, never declaring a Content-Length
+    above Cloud Run's 32 MiB limit."""
+    h = {**hdrs, "Accept-Ranges": "bytes", "Content-Disposition": f'attachment; filename="{dl_name}"'}
+    head = request.method.upper() == "HEAD"
+    rng = None if head else _parse_range(request.headers.get("range"), size)
+    if rng == "unsatisfiable":
+        return Response(status_code=416, headers={**h, "Content-Range": f"bytes */{size}", "Content-Length": "0"})
+    status = 200
+    start, length = 0, size
+    if rng is not None:
+        start, end = rng; length = end - start + 1; status = 206
+        h["Content-Range"] = f"bytes {start}-{end}/{size}"
+    if head or length <= CLOUD_RUN_MAX_CONTENT_LENGTH:  # HEAD has no body, so declaring the length is always safe
+        h["Content-Length"] = str(length)
+    if head or length == 0:
+        return Response(status_code=status, media_type="video/mp4", headers=h)
+    return StreamingResponse(iterate_in_threadpool(reader(start, length)), status_code=status, media_type="video/mp4", headers=h)
+
+
 def build_app(cfg: Config):
     secret = signing_secret(cfg)
     hosts = {cfg.public_host, "localhost:*", "127.0.0.1:*", *[h.strip() for h in cfg.extra_hosts.split(",") if h.strip()]}
@@ -300,7 +349,7 @@ def build_app(cfg: Config):
     mcp.custom_route("/healthz", methods=["GET"])(healthz)
     mcp.custom_route("/health", methods=["GET"])(healthz)
 
-    @mcp.custom_route("/downloads/{job_id}", methods=["GET"])
+    @mcp.custom_route("/downloads/{job_id}", methods=["GET", "HEAD"])
     async def download(request: Request) -> Response:
         job_id = request.path_params["job_id"]; q = request.query_params
         if not R.JOB_ID_RE.match(job_id) or not verify_signed(secret, job_id, q.get("exp", ""), q.get("sig", "")):
@@ -320,14 +369,15 @@ def build_app(cfg: Config):
             return JSONResponse({"error": "not found"}, status_code=404)
         f = jd / name
         if f.is_file():
-            return FileResponse(f, media_type="video/mp4", filename=dl_name, headers=hdrs)
+            size = f.stat().st_size
+            return _video_response(request, size, lambda a, n: ArtifactStore.iter_file(f, a, n), dl_name, hdrs)
         if store.enabled:
             found = await asyncio.to_thread(store.open_blob, job_id, name)
             if found:
                 blob, size = found
-                h = {**hdrs, "Content-Disposition": f'attachment; filename="{dl_name}"'}
-                if size is not None: h["Content-Length"] = str(size)
-                return StreamingResponse(iterate_in_threadpool(store.iter_blob(blob)), media_type="video/mp4", headers=h)
+                if size is None:
+                    size = await asyncio.to_thread(lambda: len(blob.download_as_bytes()))
+                return _video_response(request, int(size), lambda a, n: store.iter_blob(blob, a, n), dl_name, hdrs)
         return JSONResponse({"error": "not found"}, status_code=404)
 
     oauth = None

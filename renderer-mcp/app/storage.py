@@ -85,11 +85,26 @@ class ArtifactStore:
         return (blob, blob.size) if blob is not None else None
 
     @staticmethod
-    def iter_blob(blob):
-        """Blocking generator of chunks (run it in a threadpool); keeps memory flat for large files."""
+    def iter_blob(blob, start: int = 0, length: int | None = None):
+        """Blocking generator of chunks (run it in a threadpool); keeps memory flat for large files.
+        Optionally yields only `length` bytes starting at byte `start` (for Range requests)."""
         with blob.open("rb", chunk_size=CHUNK) as fh:
-            while True:
-                b = fh.read(CHUNK)
-                if not b:
-                    break
-                yield b
+            yield from _iter_range(fh, start, length)
+
+    @staticmethod
+    def iter_file(path: Path, start: int = 0, length: int | None = None):
+        with open(path, "rb") as fh:
+            yield from _iter_range(fh, start, length)
+
+
+def _iter_range(fh, start: int, length: int | None):
+    if start:
+        fh.seek(start)
+    remaining = length
+    while remaining is None or remaining > 0:
+        b = fh.read(CHUNK if remaining is None else min(CHUNK, remaining))
+        if not b:
+            break
+        if remaining is not None:
+            remaining -= len(b)
+        yield b
