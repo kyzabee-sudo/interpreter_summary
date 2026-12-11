@@ -26,6 +26,7 @@ No shell, no paths, no parameters: the tool schemas have empty `properties`. One
 | `SIGNING_SECRET` | no | HMAC key for download links; default derived from the token |
 | `DOWNLOAD_TTL_SECONDS` | no | default 604800 (7 days). Links only survive scale-to-zero/restarts when `GCS_BUCKET` is set |
 | `GCS_BUCKET` | no | private Cloud Storage bucket; finished MP4s + meta.json are uploaded to `jobs/<job_id>/` and `/downloads` falls back to it when the local job folder is gone. Empty = local-only (dev/tests). Uses the service account's default credentials |
+| `TTS_CACHE_DIR` | no | default `/tmp/renderer-tts-cache`. Local layer of the automatic narration cache; the GCS layer is `tts-cache/<sha256>.{mp3,json}` in `GCS_BUCKET`. A row is reused when voice, model, output format, seed, voice settings, its spoken text and the neighbouring rows' spoken text are unchanged; `render_job_status` reports `tts_cache_hits` / `tts_cache_misses`. `TTS_CACHE_DISABLED=1` turns the local layer off |
 | `JOB_RETENTION_SECONDS` | no | default 3600; old job folders are deleted on the next render |
 | `FIXTURE_AUDIO` | no | `xai` (default) or `daniel` |
 | `RENDER_JOBS` | no | parallel frame workers, default min(4, CPUs) |

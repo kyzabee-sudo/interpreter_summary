@@ -88,11 +88,11 @@ def build_app(cfg: Config):
             raise ValueError("Unknown or already-started job_id: call stage_package again (staged packages are kept about an hour and are lost if the server restarted).")
         v = st["v"]; meta = v["meta"]
         if not v["job"].exists(): jobs.jobs.pop(job_id, None); raise ValueError("The staged package expired; call stage_package again.")
-        if meta["tts_chars"] and not key: raise RuntimeError("The server has no ElevenLabs key configured.")
+        # No key / budget checks here: rows whose narration is already cached need neither. run_job checks both per row,
+        # only when a row actually has to be synthesized.
         if not jobs.acquire("package"):
             raise RuntimeError("Another render is running; wait for it to finish (render_job_status) and try again.")
         try:
-            if meta["tts_chars"]: jobs.budget(meta["tts_chars"])
             st.update(state="queued", created=time.time())
             threading.Thread(target=P.run_job, args=(cfg, jobs, v, key), daemon=True).start()
         except P.PackageError as e:
@@ -204,7 +204,9 @@ def build_app(cfg: Config):
                 return dict(job_id=job_id, state="done", progress=1.0, title=gm.get("title"), rows=gm.get("rows"), words=gm.get("words"),
                             warnings=gm.get("warnings", []), download_url=url, expires_in_seconds=cfg.download_ttl, file_name=gm["file"],
                             duration_seconds=gm.get("duration_seconds"), width=gm.get("width"), height=gm.get("height"),
-                            size_bytes=gm.get("size_bytes"), audio_codec=gm.get("audio_codec"))
+                            size_bytes=gm.get("size_bytes"), audio_codec=gm.get("audio_codec"),
+                            voice_characters_used=gm.get("tts_chars_used"), tts_cache_hits=gm.get("tts_cache_hits"),
+                            tts_cache_misses=gm.get("tts_cache_misses"))
         if not st:
             raise ValueError("Unknown job_id (running jobs are lost if the server restarted; finished renders are kept for 8 days when cloud storage is configured, otherwise about an hour).")
         end = time.time() + max(0, min(int(wait_seconds or 0), 45))
@@ -212,7 +214,8 @@ def build_app(cfg: Config):
             await asyncio.sleep(1)
         m = st["meta"]
         out = dict(job_id=job_id, state=st["state"], progress=st["progress"], title=m["title"], rows=m["rows"], words=m["words"],
-                   rows_voiced=st.get("rows_voiced", 0), voice_characters_used=st.get("tts_chars_used", 0), warnings=m["warnings"],
+                   rows_voiced=st.get("rows_voiced", 0), voice_characters_used=st.get("tts_chars_used", 0),
+                   tts_cache_hits=st.get("tts_cache_hits", 0), tts_cache_misses=st.get("tts_cache_misses", 0), warnings=m["warnings"],
                    elapsed_seconds=round((st.get("finished") or time.time()) - st["created"], 1))
         if st["state"] == "done":
             url, exp = signed_url(cfg, secret, job_id); r = st["result"]
