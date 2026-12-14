@@ -413,7 +413,7 @@ async def test_pipeline_revises_once_without_reattaching_the_pdf(tmp_path):
     assert seen[1]["reasoning"] == {"effort": "low"}
     assert seen[2]["reasoning"] == {"effort": "low"}
     assert seen[3]["reasoning"] == {"effort": "low"}
-    assert "Output only the Lay Academic script" in _system_text(seen[3])
+    assert "Output only the Video Script" in _system_text(seen[3])
     assert "Lay Academic" not in result.markdown
     assert "doesn't appear to be repeated" not in result.markdown
     assert "Check report" not in result.markdown
@@ -505,7 +505,7 @@ As Smith concludes (link to "may extend through the rest"; page 155):
     assert _file_attached(seen[0])
     assert not _file_attached(seen[1])
     assert seen[1]["reasoning"] == {"effort": "low"}
-    assert "Output only the Lay Academic script" in _system_text(seen[1])
+    assert "Output only the Video Script" in _system_text(seen[1])
     assert "Lay Academic" not in result.markdown
     assert "page 156" not in result.markdown
     assert 'page 155' in result.markdown
@@ -582,7 +582,7 @@ def test_cli_writes_the_check_report_beside_the_draft_and_not_in_the_docx(tmp_pa
     blob = "\n".join(paragraph.text for paragraph in document.paragraphs)
     assert "Check report" not in blob
     assert "Nothing unresolved" not in blob
-    assert not (tmp_path / "summary - Lay Academic Script.docx").exists()
+    assert not (tmp_path / "summary - Video Script.docx").exists()
     stderr = capsys.readouterr().err
     assert "# Check report" in stderr
 

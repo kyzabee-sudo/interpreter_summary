@@ -1,8 +1,8 @@
-# Copper Tokens: Lay Academic Script
+# Copper Tokens: Video Script
 
 Alternate script for A. Sample Scholar, "Copper", Interpreter 99.
 
-## Video Script (Lay Academic Version)
+## Video Script
 
 | # | Narration (spoken) | On-screen caption | Image |
 | --- | --- | --- | --- |

@@ -1,11 +1,13 @@
-"""Helpers for the staged workflow: Lay Academic script -> package skeleton, the hand-over table, image search."""
+"""Helpers for the staged workflow: Video Script -> package skeleton, the hand-over table, image search."""
 import io, re
 import httpx
 from PIL import Image, ImageDraw
 from . import review as RV
+from .credits import OWN_CREDIT, is_own_article_material, normalize_credit
 
 _SEP = re.compile(r"^:?-{2,}:?$")
 _FILE = re.compile(r"`([^`]+\.(?:png|jpe?g|webp))`", re.I)
+_TITLE_SUFFIX = re.compile(r"\s*[:\-\u2013\u2014]?\s*(?:Video\s+Script(?:\s*\(\s*Lay\s+Academic\s+Version\s*\))?|Lay\s+Academic\s+Script)\s*$", re.I)
 TITLE_PAGE = re.compile(r"title\s*page|first\s*page|title and abstract|article (?:screenshot|cover|page)", re.I)
 
 
@@ -14,11 +16,13 @@ def _cells(line: str) -> list[str]:
 
 
 def parse_lay_script(markdown: str) -> dict:
-    """Turn the Lay Academic script markdown (title, Video Script table, Post Caption, Image Sources) into render_package pieces.
+    """Turn the Video Script markdown (title, script table, Post Caption, Image Sources) into render_package pieces.
+    The title may end in ": Video Script" (current) or ": Lay Academic Script" (older scripts); either suffix is dropped.
     Image cues stay as text: the caller must find a real picture for each one (search_images / attached files)."""
     text = markdown.replace("\r\n", "\n")
     m = re.search(r"^#\s+(.+)$", text, re.M)
-    title = re.sub(r"\s*:?\s*Lay Academic Script\s*$", "", m.group(1).strip(), flags=re.I).strip() if m else ""
+    heading = m.group(1).strip() if m else ""
+    title = _TITLE_SUFFIX.sub("", heading).strip() or heading   # a heading that is only "Video Script" is kept as is
     header, rows = None, []
     for line in text.split("\n"):
         if not line.strip().startswith("|"): continue
@@ -38,7 +42,10 @@ def parse_lay_script(markdown: str) -> dict:
     credits = []
     for ln in src.split("\n"):
         mm = re.search(r"Credit:\s*(.+?)\.?\s*$", ln)
-        if mm and mm.group(1) not in credits: credits.append(mm.group(1))
+        cr = normalize_credit(mm.group(1)) if mm else ""
+        if is_own_article_material(ln) and (not cr or not is_own_article_material(cr)) and (not mm or re.search(r"un-?verified|not\s+(?:yet\s+)?verified|unknown|pending|tbd", mm.group(1), re.I)):
+            cr = OWN_CREDIT   # the article title page is the Foundation's own material: never "rights unverified"
+        if cr and cr not in credits: credits.append(cr)
     warnings = []
     if not rows: warnings.append("no Video Script table rows found")
     tp = [i for i, r in enumerate(rows, 1) if r["title_page_cue"]]

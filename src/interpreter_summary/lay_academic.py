@@ -1,8 +1,8 @@
-"""Lay Academic video script: a separate document from the main summary.
+"""Video Script (formerly called the Lay Academic script): a separate document from the main summary.
 
 The on-camera Interpreting Interpreter post is unchanged. This module pulls a
-Lay Academic script out of a model response, checks its length and caption
-shape, and writes ``<article> - Lay Academic Script.docx``.
+Video Script out of a model response, checks its length and caption
+shape, and writes ``<article> - Video Script.docx``.
 """
 
 from __future__ import annotations
@@ -39,14 +39,20 @@ from interpreter_summary.length import (
     video_row_count,
 )
 
-LAY_DOCX_SUFFIX = " - Lay Academic Script"
+LAY_DOCX_SUFFIX = " - Video Script"
+_OLD_DOCX_SUFFIXES = (" - Lay Academic Script",)
 
 # A heading that opens the separate document. A mention of the words inside
 # the main post is not enough; the line has to be the script's own title.
 _LAY_START_RE = re.compile(
     r"(?im)^(?:#{1,2}[ \t]+.*\bLay Academic Script\b.*|"
     r"#{1,2}[ \t]+Video Script \(Lay Academic Version\)[ \t]*|"
-    r"<!--\s*lay-academic-script\s*-->)[ \t]*$"
+    # New label: "# <Topic>: Video Script". A bare "## Video Script" is the
+    # on-camera table in the main post, so it only counts at level 1 or when a
+    # topic comes before it.
+    r"#[ \t]+(?:.*\S[ \t]*[:\-\u2013\u2014]?[ \t]*)?Video Script[ \t]*|"
+    r"##[ \t]+.*\S[ \t]*[:\-\u2013\u2014][ \t]*Video Script[ \t]*|"
+    r"<!--\s*(?:lay-academic-script|video-script)\s*-->)[ \t]*$"
 )
 _SMALL_WORDS = frozenset(
     "a an the of to and or but in on for with as at by from into over".split()
@@ -86,7 +92,7 @@ _CUE_NORM_RE = re.compile(r"\W+")
 
 
 def lay_academic_docx_path(article: str | Path) -> Path:
-    """``VV_AA (MmmYY) Author.AI.docx`` → ``… Author - Lay Academic Script.docx``."""
+    """``VV_AA (MmmYY) Author.AI.docx`` → ``… Author - Video Script.docx``."""
     path = Path(article)
     stem = path.name
     for ext in (".docx", ".markdown", ".md", ".pdf"):
@@ -95,8 +101,10 @@ def lay_academic_docx_path(article: str | Path) -> Path:
             break
     if stem.lower().endswith(".ai"):
         stem = stem[:-3]
-    if stem.endswith(LAY_DOCX_SUFFIX):
-        stem = stem[: -len(LAY_DOCX_SUFFIX)]
+    for suffix in (LAY_DOCX_SUFFIX, *_OLD_DOCX_SUFFIXES):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
     stem = stem.rstrip()
     return path.with_name(f"{stem}{LAY_DOCX_SUFFIX}.docx")
 
@@ -105,7 +113,10 @@ def looks_like_lay_script(markdown: str) -> bool:
     lowered = markdown.lower()
     if "narration (spoken)" in lowered and "on-screen caption" in lowered:
         return True
-    return "lay academic script" in lowered and "|" in markdown
+    if "lay academic script" in lowered and "|" in markdown:
+        return True
+    # New label: a script titled "# <Topic>: Video Script" that has a table.
+    return "|" in markdown and _LAY_START_RE.search(markdown) is not None
 
 
 def split_lay_academic(markdown: str) -> tuple[str, str]:
@@ -125,7 +136,7 @@ def split_lay_academic(markdown: str) -> tuple[str, str]:
 
 
 def extract_lay_script(raw: str) -> str:
-    """Keep a Lay Academic script and drop preamble, or return ''."""
+    """Keep a Video Script and drop preamble, or return ''."""
     text, _reason = extract_length_note(raw)
     text = text.replace("\r\n", "\n").strip()
     match = _LAY_START_RE.search(text)
@@ -192,7 +203,7 @@ def strip_lay_author_credit(markdown: str) -> str:
 
 
 def lay_academic_to_docx(markdown: str) -> bytes:
-    """Write the Lay Academic script with Kyler's template formatting.
+    """Write the Video Script with Kyler's template formatting.
 
     Same theme font, same unbolded bracketed labels, and the same red locator
     colour when a locator is actually present. The title is not given the

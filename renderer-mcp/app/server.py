@@ -7,7 +7,8 @@ from mcp.server.fastmcp import FastMCP, Image as McpImage
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import iterate_in_threadpool
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from .config import Config
 from . import renderer as R
@@ -15,9 +16,59 @@ from . import package as P
 from . import review as RV
 from . import script as S
 from .oauth import OAuthServer
+from .storage import ArtifactStore
 from .security import AuthMiddleware, sign, signed_url, signing_secret, verify_signed
 
 log = logging.getLogger("renderer-mcp")
+
+
+# Cloud Run rejects any HTTP/1 response that carries a Content-Length above 32 MiB ("Response size was too large",
+# client sees a 500). Larger bodies must go out without Content-Length so they are sent with chunked transfer encoding.
+CLOUD_RUN_MAX_CONTENT_LENGTH = 32 * 1024 * 1024
+
+
+def _parse_range(value: str | None, size: int):
+    """Single byte range -> (start, end) inclusive; None if absent/unsupported (send whole file); 'unsatisfiable' -> 416."""
+    if not value or not value.startswith("bytes=") or "," in value:
+        return None
+    spec = value[6:].strip()
+    if "-" not in spec:
+        return None
+    a, b = (x.strip() for x in spec.split("-", 1))
+    try:
+        if a == "":
+            n = int(b)
+            if n <= 0 or size == 0:
+                return "unsatisfiable"
+            return max(size - n, 0), size - 1
+        start = int(a); end = int(b) if b else size - 1
+    except ValueError:
+        return None
+    if start >= size:
+        return "unsatisfiable"
+    if end < start:
+        return None
+    return start, min(end, size - 1)
+
+
+def _video_response(request: Request, size: int, reader, dl_name: str, hdrs: dict) -> Response:
+    """Serve an MP4 (local file or GCS blob) with HEAD and single Range support, never declaring a Content-Length
+    above Cloud Run's 32 MiB limit."""
+    h = {**hdrs, "Accept-Ranges": "bytes", "Content-Disposition": f'attachment; filename="{dl_name}"'}
+    head = request.method.upper() == "HEAD"
+    rng = None if head else _parse_range(request.headers.get("range"), size)
+    if rng == "unsatisfiable":
+        return Response(status_code=416, headers={**h, "Content-Range": f"bytes */{size}", "Content-Length": "0"})
+    status = 200
+    start, length = 0, size
+    if rng is not None:
+        start, end = rng; length = end - start + 1; status = 206
+        h["Content-Range"] = f"bytes {start}-{end}/{size}"
+    if head or length <= CLOUD_RUN_MAX_CONTENT_LENGTH:  # HEAD has no body, so declaring the length is always safe
+        h["Content-Length"] = str(length)
+    if head or length == 0:
+        return Response(status_code=status, media_type="video/mp4", headers=h)
+    return StreamingResponse(iterate_in_threadpool(reader(start, length)), status_code=status, media_type="video/mp4", headers=h)
 
 
 def build_app(cfg: Config):
@@ -27,8 +78,8 @@ def build_app(cfg: Config):
     mcp = FastMCP(
         "benson-reel-renderer", stateless_http=True, json_response=True, port=cfg.port, host="0.0.0.0",
         instructions=("Renders Interpreting Interpreter vertical reels (1080x1920, Montserrat boxed captions, IF logo, Daniel voiceover). "
-                      "Workflow in order: (1) the summary/Lay Academic script is written WITHOUT the on-camera 'my voice' Video Script table; "
-                      "(2) parse_lay_script turns the Lay Academic script into package rows and lists the image cues; (3) find a different real picture for every row "
+                      "Workflow in order: (1) the summary and the Video Script (formerly called the Lay Academic script) are written WITHOUT the on-camera 'my voice' table; "
+                      "(2) parse_lay_script turns the Video Script into package rows and lists the image cues; (3) find a different real picture for every row "
                       "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
                       "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
@@ -36,7 +87,9 @@ def build_app(cfg: Config):
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
     )
-    jobs = P.Jobs(cfg)
+    store = ArtifactStore(cfg)
+    jobs = P.Jobs(cfg, store)
+    if store.enabled: threading.Thread(target=store.selfcheck, daemon=True).start()
 
     @mcp.tool(title="Renderer status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def renderer_status() -> dict[str, Any]:
@@ -55,7 +108,7 @@ def build_app(cfg: Config):
         if not jobs.acquire("row-one"):
             raise RuntimeError("A render is already running; try again in a minute.")
         try:
-            info = await asyncio.to_thread(R.render_row_one, cfg)
+            info = await asyncio.to_thread(R.render_row_one, cfg, store)
         finally:
             jobs.release()
         url, exp = signed_url(cfg, secret, info["job_id"])
@@ -84,11 +137,11 @@ def build_app(cfg: Config):
             raise ValueError("Unknown or already-started job_id: call stage_package again (staged packages are kept about an hour and are lost if the server restarted).")
         v = st["v"]; meta = v["meta"]
         if not v["job"].exists(): jobs.jobs.pop(job_id, None); raise ValueError("The staged package expired; call stage_package again.")
-        if meta["tts_chars"] and not key: raise RuntimeError("The server has no ElevenLabs key configured.")
+        # No key / budget checks here: rows whose narration is already cached need neither. run_job checks both per row,
+        # only when a row actually has to be synthesized.
         if not jobs.acquire("package"):
             raise RuntimeError("Another render is running; wait for it to finish (render_job_status) and try again.")
         try:
-            if meta["tts_chars"]: jobs.budget(meta["tts_chars"])
             st.update(state="queued", created=time.time())
             threading.Thread(target=P.run_job, args=(cfg, jobs, v, key), daemon=True).start()
         except P.PackageError as e:
@@ -98,9 +151,9 @@ def build_app(cfg: Config):
         return dict(job_id=job_id, state="queued", title=meta["title"], rows=meta["rows"], words=meta["words"], voice_characters=meta["tts_chars"],
                     warnings=meta["warnings"], next_step="Call render_job_status with this job_id every 30-60 seconds until state is 'done' (usually 3-8 minutes).")
 
-    @mcp.tool(title="Parse a Lay Academic script", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    @mcp.tool(title="Parse a Video Script", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def parse_lay_script(markdown: str) -> dict[str, Any]:
-        """Step 2. Paste the full Lay Academic script (title line, Video Script table, Post Caption, Image Sources). Returns the title, post_caption, credits and
+        """Step 2. Paste the full Video Script (title line, script table, Post Caption, Image Sources). Older scripts titled 'Lay Academic Script' work too. Returns the title, post_caption, credits and
         one package row per table row (narration, caption only when it differs), plus each row's image cue and any `image_files` named in it. Nothing is
         rendered or voiced. Image cues are NOT pictures: you must find a real, different picture for every row (search_images, or files the user attached)
         and put it in rows[].image. The warnings flag the article title page used on any row except the last."""
@@ -191,16 +244,27 @@ def build_app(cfg: Config):
     @mcp.tool(title="Render job status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     async def render_job_status(job_id: str, wait_seconds: int = 20) -> dict[str, Any]:
         """Progress of a render job (from start_render or render_package). Waits up to `wait_seconds` (0-45) for it to finish. When state is 'done' the result has a
-        fresh private download_url (valid 15 minutes; call again for a new one), duration, rows and word count. state 'failed' has the error."""
+        fresh private download_url (valid for the configured link lifetime, 7 days by default; call again for a new one), duration, rows and word count. state 'failed' has the error."""
         st = jobs.jobs.get(job_id)
+        if not st and R.JOB_ID_RE.match(job_id or "") and store.enabled:  # server restarted: finished jobs are still in GCS
+            gm = await asyncio.to_thread(store.get_meta, job_id)
+            if gm and gm.get("file"):
+                url, _ = signed_url(cfg, secret, job_id)
+                return dict(job_id=job_id, state="done", progress=1.0, title=gm.get("title"), rows=gm.get("rows"), words=gm.get("words"),
+                            warnings=gm.get("warnings", []), download_url=url, expires_in_seconds=cfg.download_ttl, file_name=gm["file"],
+                            duration_seconds=gm.get("duration_seconds"), width=gm.get("width"), height=gm.get("height"),
+                            size_bytes=gm.get("size_bytes"), audio_codec=gm.get("audio_codec"),
+                            voice_characters_used=gm.get("tts_chars_used"), tts_cache_hits=gm.get("tts_cache_hits"),
+                            tts_cache_misses=gm.get("tts_cache_misses"))
         if not st:
-            raise ValueError("Unknown job_id (jobs are kept about an hour, and are lost if the server restarted).")
+            raise ValueError("Unknown job_id (running jobs are lost if the server restarted; finished renders are kept for 8 days when cloud storage is configured, otherwise about an hour).")
         end = time.time() + max(0, min(int(wait_seconds or 0), 45))
         while st["state"] not in ("done", "failed") and time.time() < end:
             await asyncio.sleep(1)
         m = st["meta"]
         out = dict(job_id=job_id, state=st["state"], progress=st["progress"], title=m["title"], rows=m["rows"], words=m["words"],
-                   rows_voiced=st.get("rows_voiced", 0), voice_characters_used=st.get("tts_chars_used", 0), warnings=m["warnings"],
+                   rows_voiced=st.get("rows_voiced", 0), voice_characters_used=st.get("tts_chars_used", 0),
+                   tts_cache_hits=st.get("tts_cache_hits", 0), tts_cache_misses=st.get("tts_cache_misses", 0), warnings=m["warnings"],
                    elapsed_seconds=round((st.get("finished") or time.time()) - st["created"], 1))
         if st["state"] == "done":
             url, exp = signed_url(cfg, secret, job_id); r = st["result"]
@@ -285,21 +349,36 @@ def build_app(cfg: Config):
     mcp.custom_route("/healthz", methods=["GET"])(healthz)
     mcp.custom_route("/health", methods=["GET"])(healthz)
 
-    @mcp.custom_route("/downloads/{job_id}", methods=["GET"])
+    @mcp.custom_route("/downloads/{job_id}", methods=["GET", "HEAD"])
     async def download(request: Request) -> Response:
         job_id = request.path_params["job_id"]; q = request.query_params
         if not R.JOB_ID_RE.match(job_id) or not verify_signed(secret, job_id, q.get("exp", ""), q.get("sig", "")):
             return JSONResponse({"error": "invalid or expired link"}, status_code=403)
         jd = cfg.jobs_dir / job_id; name = f"{R.OUTPUT_NAME}.mp4"; dl_name = f"benson_row1_{job_id[:8]}.mp4"
+        hdrs = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        meta = None
         try:
-            meta = json.loads((jd / "meta.json").read_text()); name = meta.get("file") or name; dl_name = meta.get("file") or dl_name
+            meta = json.loads((jd / "meta.json").read_text())
         except Exception:
             pass
-        f = jd / name
-        if "/" in name or not f.is_file():
+        if meta is None and store.enabled:  # local job folder is gone (scale-to-zero, restart, retention): ask GCS
+            meta = await asyncio.to_thread(store.get_meta, job_id)
+        if meta:
+            name = meta.get("file") or name; dl_name = meta.get("file") or dl_name
+        if "/" in name or "\\" in name:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return FileResponse(f, media_type="video/mp4", filename=dl_name,
-                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        f = jd / name
+        if f.is_file():
+            size = f.stat().st_size
+            return _video_response(request, size, lambda a, n: ArtifactStore.iter_file(f, a, n), dl_name, hdrs)
+        if store.enabled:
+            found = await asyncio.to_thread(store.open_blob, job_id, name)
+            if found:
+                blob, size = found
+                if size is None:
+                    size = await asyncio.to_thread(lambda: len(blob.download_as_bytes()))
+                return _video_response(request, int(size), lambda a, n: store.iter_blob(blob, a, n), dl_name, hdrs)
+        return JSONResponse({"error": "not found"}, status_code=404)
 
     oauth = None
     if cfg.builtin_oauth:
