@@ -63,7 +63,9 @@ def handout_markdown(meta: dict, rows: list[dict], refs: dict) -> str:
         r = row["row"]; shots = []
         for k, (at, what) in enumerate([(None, r.quote or r.image)] + [(s.at, s.quote or s.image) for s in r.extra_shots], 1):
             if hasattr(what, "text"): label = f"quote card: “{what.text[:50]}…”"
-            else: label = f"{refs[what.strip()]['name']} ← {what.strip()[:70]}"
+            else:
+                info = refs[what.strip()]
+                label = info.get("graphic_label") or f"{info['name']} ← {what.strip()[:70]}"
             shots.append(f"{k}. {label}" + (f" (from “{at}”)" if at else ""))
         lines.append(f"| {row['i']} | {esc(row['narration'])} | {esc(row['caption'] if row['caption'] != row['narration'] else '')} | {esc('; '.join(shots))} |")
     if meta.get("warnings"): lines += ["", "Warnings: " + "; ".join(meta["warnings"])]
