@@ -66,6 +66,14 @@ def handout_markdown(meta: dict, rows: list[dict], refs: dict) -> str:
             else:
                 info = refs[what.strip()]
                 label = info.get("graphic_label") or f"{info['name']} ← {what.strip()[:70]}"
+                graphic = ([r] + list(r.extra_shots))[k - 1].graphic
+                if graphic is not None:
+                    if graphic.items:
+                        label += " — " + "; ".join(f"{item.label}: {item.detail}" for item in graphic.items)
+                    else:
+                        label += f" — {graphic.excerpt} (highlight: {graphic.highlight})"
+                    if graphic.attribution:
+                        label += f" — Source: {graphic.attribution}"
             shots.append(f"{k}. {label}" + (f" (from “{at}”)" if at else ""))
         lines.append(f"| {row['i']} | {esc(row['narration'])} | {esc(row['caption'] if row['caption'] != row['narration'] else '')} | {esc('; '.join(shots))} |")
     if meta.get("warnings"): lines += ["", "Warnings: " + "; ".join(meta["warnings"])]
