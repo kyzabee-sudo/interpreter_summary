@@ -45,6 +45,10 @@ class Graphic(BaseModel):
                 raise ValueError("source_highlight needs excerpt, highlight and attribution; no items")
             if self.excerpt.count(self.highlight) != 1:
                 raise ValueError("highlight must occur exactly once, verbatim, in excerpt")
+            start = self.excerpt.index(self.highlight)
+            end = start + len(self.highlight)
+            if (start and not self.excerpt[start - 1].isspace()) or (end < len(self.excerpt) and not self.excerpt[end].isspace()):
+                raise ValueError("highlight must contain complete whitespace-delimited tokens, including adjacent punctuation")
         else:
             if self.excerpt is not None or self.highlight is not None:
                 raise ValueError("excerpt and highlight are only for source_highlight")
@@ -174,6 +178,8 @@ def materialize_package(package, font_path: Path):
     graphics = [s for row in package.rows for s in [row, *row.extra_shots] if s.graphic is not None]
     if not graphics:
         return package, {}
+    if len(package.rows) > 20 or any(len(row.extra_shots) > 3 for row in package.rows) or len(graphics) > 30:
+        raise ValueError("documentary package exceeds row or shot limits")
     if package.style != "documentary":
         raise ValueError("graphic requires explicit package.style='documentary'")
     pkg = package.model_copy(deep=True)
