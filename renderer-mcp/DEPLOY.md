@@ -122,4 +122,4 @@ Needs the **`speech_to_text` permission on the ElevenLabs API key**; the current
 First call starts the review in a background thread (≈ 10-60 s) and returns `state: running`; call again (long-polls up to 45 s). The result is saved in `<job>/review/review.json`, so repeats are free (`force=true` reruns). Jobs and reviews live in instance memory/disk exactly like renders (about an hour).
 
 Tests: `.venv/bin/python -m pytest tests/test_review.py -q` (offline, 7 tests), `.venv/bin/python tests/review_flow.py` (local MCP end to end, 21 checks, no credits), `tests/package_flow.py` (now passes `script_approved`).
-Redeploy command is unchanged (above). After deploying, hit **Refresh tools** on the plugin in ChatGPT (it caches the tool list) and update the agent instructions (see HANDOFF_interpreter_summary.md).
+Redeploy command is unchanged (above). After deploying, hit **Refresh tools** on the plugin in ChatGPT (it caches the tool list) and update the agent instructions (see [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md)).
