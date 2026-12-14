@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help=(
             "Omit the on-camera Video Script table and its sign-off. "
-            "The summary and the Lay Academic script are still written. "
+            "The summary and the Video Script are still written. "
             "Off by default, so the Grok bot keeps the table."
         ),
     )
@@ -108,7 +108,7 @@ def _summarize(args: argparse.Namespace) -> None:
 
 
 def _write_lay_script(markdown_path: Path | None, docx_path: Path | None, lay_markdown: str) -> None:
-    """Write ``<article> - Lay Academic Script.docx`` beside the summary.
+    """Write ``<article> - Video Script.docx`` beside the summary.
 
     The main ``.AI.docx`` is left as the summary only. An empty lay draft writes
     nothing.

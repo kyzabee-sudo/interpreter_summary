@@ -72,7 +72,7 @@ def cleanup_old_jobs(cfg: Config) -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
-def render_row_one(cfg: Config) -> dict:
+def render_row_one(cfg: Config, store=None) -> dict:
     """Blocking. Fixed command: python renderer/render.py <job>/project.json --out <job>/out --name benson_row1"""
     cfg.jobs_dir.mkdir(parents=True, exist_ok=True); cleanup_old_jobs(cfg)
     job_id = uuid.uuid4().hex; job = cfg.jobs_dir / job_id; job.mkdir()
@@ -89,4 +89,5 @@ def render_row_one(cfg: Config) -> dict:
     final = job / f"{OUTPUT_NAME}.mp4"; shutil.move(str(mp4), final); shutil.rmtree(out, ignore_errors=True)
     info = _probe(final); info.update(job_id=job_id, render_seconds=round(time.time() - t0, 1), row=ROW, audio=cfg.fixture_audio)
     (job / "meta.json").write_text(json.dumps(info), encoding="utf-8")
+    if store is not None: store.upload_job(job, job_id, final.name)
     return info

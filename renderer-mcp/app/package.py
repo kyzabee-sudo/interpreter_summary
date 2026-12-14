@@ -13,8 +13,10 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from .config import Config
+from .credits import normalize_credits
 from . import renderer as R
 from . import review as RV
+from .tts_cache import TTSCache, cache_key
 
 log = logging.getLogger("renderer-mcp.package")
 Image.MAX_IMAGE_PIXELS = 80_000_000
@@ -22,6 +24,8 @@ Image.MAX_IMAGE_PIXELS = 80_000_000
 DANIEL = "onwK4e9ZLuTAKqWW03F9"           # ElevenLabs "Daniel - Steady Broadcaster" (the voice of fixtures/benson/tts_daniel)
 VOICES = {"daniel": DANIEL}
 MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_v4")
+TTS_SEED, TTS_FORMAT = 1803, "mp3_44100_128"
+TTS_VOICE_SETTINGS = {"stability": 0.65, "similarity_boost": 0.7}
 MAX_ROWS, MAX_SHOTS_PER_ROW, MAX_IMAGES = 20, 4, 30
 MAX_ROW_CHARS, MAX_IMAGE_BYTES, MAX_AUDIO_BYTES, MAX_DATA_URI_BYTES = 700, 15 * 2**20, 20 * 2**20, 2 * 2**20
 FETCH_TIMEOUT, FETCH_BUDGET = 20, 120
@@ -218,8 +222,8 @@ def decode_image(b: bytes) -> tuple[str, tuple[int, int]]:
 
 # ---------------------------------------------------------------- job manager
 class Jobs:
-    def __init__(self, cfg: Config):
-        self.cfg = cfg; self.lock = threading.Lock(); self.busy: str | None = None; self.jobs: dict[str, dict] = {}
+    def __init__(self, cfg: Config, store=None):
+        self.cfg = cfg; self.store = store; self.lock = threading.Lock(); self.busy: str | None = None; self.jobs: dict[str, dict] = {}
         self.day = time.strftime("%Y-%m-%d"); self.chars_today = 0
         self.max_chars = int(os.environ.get("MAX_TTS_CHARS_PER_JOB", "3000"))
         self.max_day = int(os.environ.get("MAX_TTS_CHARS_PER_DAY", "15000"))
@@ -254,8 +258,9 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
     if not pkg.title.strip() or len(pkg.title) > 70: errs.append("title: 1-70 characters")
     if not 1 <= len(pkg.rows) <= MAX_ROWS: errs.append(f"rows: 1-{MAX_ROWS} rows required (got {len(pkg.rows)})")
     if len(files) > MAX_IMAGES: errs.append(f"files: at most {MAX_IMAGES}")
-    if len(pkg.credits) > 320: errs.append("credits: max 320 characters")
-    credit_lines = wrap_lines(pkg.credits, 40)
+    credits_text = normalize_credits(pkg.credits)   # the article title page is the Foundation's own: never "rights unverified"
+    if len(credits_text) > 320: errs.append("credits: max 320 characters")
+    credit_lines = wrap_lines(credits_text, 40)
     if len(credit_lines) > 8: errs.append("credits: too long for the end card (max 8 lines of ~40 characters)")
     if len(pkg.end_card_url) > 40 or len(pkg.series_line) > 40: errs.append("end_card_url / series_line: max 40 characters")
     if len(pkg.pronunciations) > 60 or any(len(k) > 40 or len(v) > 60 or not k.strip() for k, v in pkg.pronunciations.items()):
@@ -362,14 +367,19 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
 
 
 # ---------------------------------------------------------------- TTS
+def row_cache_key(voice: str, spoken: str, prev: str | None, nxt: str | None) -> str:
+    return cache_key(voice_id=voice, model_id=MODEL, output_format=TTS_FORMAT, seed=TTS_SEED, voice_settings=TTS_VOICE_SETTINGS,
+                     text=spoken, previous_text=prev, next_text=nxt)
+
+
 def eleven_tts(key: str, voice: str, text: str, prev: str | None, nxt: str | None) -> tuple[bytes, list, list, int]:
-    body = {"text": text, "model_id": MODEL, "seed": 1803, "voice_settings": {"stability": 0.65, "similarity_boost": 0.7}}
+    body = {"text": text, "model_id": MODEL, "seed": TTS_SEED, "voice_settings": dict(TTS_VOICE_SETTINGS)}
     if prev: body["previous_text"] = prev
     if nxt: body["next_text"] = nxt
     last = None
     for attempt in range(3):
         try:
-            r = httpx.post(f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format=mp3_44100_128",
+            r = httpx.post(f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format={TTS_FORMAT}",
                            headers={"xi-api-key": key}, json=body, timeout=120)
         except httpx.HTTPError as e:
             last = f"network error {type(e).__name__}"; time.sleep(2 * (attempt + 1)); continue
@@ -455,17 +465,29 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
     job, meta = v["job"], v["meta"]; st = jobs.jobs[meta["job_id"]]
     t0 = time.time()
     try:
-        # ---- TTS ----
-        st.update(state="voice", progress=0.02); used = 0; rows = v["rows"]
+        # ---- TTS (reuse cached narration when voice, model, settings, spoken text and neighbouring rows are unchanged) ----
+        st.update(state="voice", progress=0.02); used = 0; rows = v["rows"]; hits = misses = 0
+        cache = TTSCache(jobs.store)
+        st.update(tts_cache_hits=0, tts_cache_misses=0)
         for n, row in enumerate(rows):
             i = row["i"]; mp3 = job / "tts" / f"r{i:02d}.mp3"
             if row["row"].audio:
                 S = None
             else:
                 prev = rows[n - 1]["spoken"] if n > 0 else None; nxt = rows[n + 1]["spoken"] if n + 1 < len(rows) else None
-                audio, chars, times, cost = eleven_tts(eleven_key, meta["voice"], row["spoken"], prev, nxt)
-                mp3.write_bytes(audio); used += cost; S = spoken_word_times(chars, times)
-                st["tts_chars_used"] = used
+                ck = row_cache_key(meta["voice"], row["spoken"], prev, nxt)
+                cached = cache.get(ck, mp3)
+                if cached is not None:
+                    chars, times = cached["characters"], [tuple(t) for t in cached["times"]]; hits += 1
+                    log.info("package job %s row %d: reused cached narration %s", meta["job_id"], i, ck[:12])
+                else:
+                    misses += 1
+                    if not eleven_key: raise RuntimeError("The server has no ElevenLabs key configured.")
+                    jobs.budget(row["chars"])   # daily voice budget counts only newly synthesized characters
+                    audio, chars, times, cost = eleven_tts(eleven_key, meta["voice"], row["spoken"], prev, nxt)
+                    mp3.write_bytes(audio); used += cost
+                S = spoken_word_times(chars, times)
+                st.update(tts_chars_used=used, tts_cache_hits=hits, tts_cache_misses=misses)
             dur = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(mp3)], text=True))
             ct = caption_times(row, S, dur); words = row["caption"].split()
             gc, gt = [], []
@@ -474,6 +496,9 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
                 gc.append(" "); gt.append([b, b])
             (job / "tts" / f"r{i:02d}.json").write_text(json.dumps({"text": row["caption"], "rep": {}, "sent": row["spoken"],
                 "voice": meta["voice"], "model": MODEL, "ts": {"graph_chars": gc[:-1], "graph_times": gt[:-1]}, "dur": dur}, ensure_ascii=False), encoding="utf-8")
+            if not row["row"].audio and cached is None:
+                cache.put(ck, mp3, {"characters": list(chars), "times": [list(t) for t in times], "dur": dur,
+                                   "sent": row["spoken"], "voice": meta["voice"], "model": MODEL})
             st.update(rows_voiced=n + 1, progress=round(0.02 + 0.28 * (n + 1) / len(rows), 3))
         # ---- timeline dry run; pans that do not fit fall back to a zoom ----
         st.update(state="layout"); fallback = set(); out = job / "out"
@@ -504,10 +529,12 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
         if rc != 0 or not mp4.exists(): raise RuntimeError("render failed: " + " | ".join(lines[-6:])[:400])
         final = job / f"{meta['slug']}.mp4"; shutil.move(str(mp4), final); shutil.rmtree(out, ignore_errors=True)
         info = R._probe(final)
-        meta.update(file=final.name, **info, render_seconds=round(time.time() - t0, 1), tts_chars_used=used)
+        meta.update(file=final.name, **info, render_seconds=round(time.time() - t0, 1), tts_chars_used=used,
+                    tts_cache_hits=hits, tts_cache_misses=misses)
         (job / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        if jobs.store is not None: jobs.store.upload_job(job, meta["job_id"], final.name)  # best effort; links then survive scale-to-zero
         st.update(state="done", progress=1.0, result=info, finished=time.time())
-        log.info("package job %s done: %.1fs video, %d chars, %.0fs", meta["job_id"], info["duration_seconds"], used, time.time() - t0)
+        log.info("package job %s done: %.1fs video, %d chars, tts cache %d hit/%d miss, %.0fs", meta["job_id"], info["duration_seconds"], used, hits, misses, time.time() - t0)
     except Exception as e:
         log.warning("package job %s failed: %s", meta["job_id"], e)
         st.update(state="failed", error=str(e)[:600], finished=time.time())

@@ -40,6 +40,35 @@ DEFAULTS = dict(
 )
 STOP = set('a an the of in on at to for from with by into and or but as than that which who this its his her is are was'.split())
 
+def is_small_word(w):
+    """True when `w` (ignoring case and surrounding punctuation/quotes) is an article/preposition/conjunction from STOP."""
+    return re.sub(r"^\W+|\W+$", '', w.replace('\u00a0', ' ')).lower() in STOP
+
+def ends_on_small_word(line):
+    ws = line.split()
+    return bool(ws) and is_small_word(ws[-1])
+
+def split_caption(ws, textlen, mw, hard_w=None):
+    """Choose a 2-line split of the words `ws` (a protected name joined with NBSP counts as one word).
+    Line 1 never ends on a small word (a/an/the/and/at/of/...) when any other split is available.
+    Returns (lines, fits) or None (fewer than 2 words). `fits` is True when the chosen split (incl. a 200 px penalty
+    for a 1-word line) is within `mw`. With `hard_w` (last-resort font size) a non-dangling split that is merely
+    inside the frame (<= hard_w) is still preferred over a dangling one."""
+    cands = []
+    for s in range(1, len(ws)):
+        a, b = ' '.join(ws[:s]), ' '.join(ws[s:]); w = max(textlen(a), textlen(b))
+        cands.append((w + (200 if s == 1 or s == len(ws) - 1 else 0), w, is_small_word(ws[s - 1]), [a, b]))
+    if not cands: return None
+    good = [c for c in cands if not c[2]]
+    if good:
+        best = min(good, key=lambda c: c[0])
+        if best[0] <= mw: return best[3], True
+        if hard_w is not None:
+            inside = [c for c in good if c[1] <= hard_w]
+            if inside: return min(inside, key=lambda c: c[0])[3], False
+        return best[3], False
+    return min(cands, key=lambda c: c[0])[3], False
+
 FONT_DIR = os.path.join(HERE, 'fonts')
 MONT = os.path.join(FONT_DIR, 'Montserrat-VariableFont_wght.ttf')
 SERIF = os.path.join(FONT_DIR, 'EBGaramond-VariableFont_wght.ttf')
@@ -312,18 +341,23 @@ class Project:
         for nm in self.nobreak:  # applied in listed order (put longer names first)
              T = T.replace(nm.upper(), nm.upper().replace(' ', '\u00a0'))
         ws = T.split(' '); mw = c['caption_max_width']
-        for fs in range(c['caption_font_max'], c['caption_font_min'] - 2, -2):
+        fs = c['caption_font_max']; floor = c.get('caption_font_floor', 40)
+        while True:
             f = mont(fs)
             if d.textlength(T, font=f) <= mw: lines = [T.replace('\u00a0', ' ')]; break
-            best = None
-            for s in range(1, len(ws)):
-                a, b = ' '.join(ws[:s]), ' '.join(ws[s:]); m = max(d.textlength(a, font=f), d.textlength(b, font=f))
-                if ws[s - 1].lower().strip(',.') in STOP: m += 400
-                if s == 1 or s == len(ws) - 1: m += 200
-                if best is None or m < best[0]: best = (m, [a, b])
-            if best is None: lines = [T.replace('\u00a0', ' ')]; break
-            lines = [x.replace('\u00a0', ' ') for x in best[1]]
-            if best[0] <= mw: break
+            hard_w = W - 2 * 60 - 64 if fs <= c['caption_font_min'] else None   # >=60 px side margins incl. the 64 px box padding
+            r = split_caption(ws, lambda t: d.textlength(t, font=f), mw, hard_w)
+            if r is None: lines = [T.replace('\u00a0', ' ')]; break
+            lines = [x.replace('\u00a0', ' ') for x in r[0]]
+            if r[1]: break
+            # not fitting at this size: shrink to the normal minimum; below it only to rescue a dangling small word
+            # (e.g. "AT / INTERPRETERFOUNDATION.ORG." fits on one line at 40 px, never at 48 px)
+            if fs - 2 < c['caption_font_min'] and not ends_on_small_word(lines[0]): break
+            if fs - 2 < floor: break
+            fs -= 2
+        if fs < c['caption_font_min'] and len(lines) > 1 and ends_on_small_word(lines[0]):   # rescue failed: keep the normal size
+            fs = c['caption_font_min']; f = mont(fs)
+            lines = [x.replace('\u00a0', ' ') for x in split_caption(ws, lambda t: d.textlength(t, font=f), mw, W - 2 * 60 - 64)[0]]
         lh = int(fs * 1.25); tw = max(d.textlength(x, font=f) for x in lines); bw, bh = int(tw + 64), lh * len(lines) + 36
         im = Image.new('RGBA', (bw, bh), (0, 0, 0, 0)); dd = ImageDraw.Draw(im)
         dd.rounded_rectangle((0, 0, bw - 1, bh - 1), radius=16, fill=tup(c['brand_deep']) + (245,), outline=(186, 210, 208, 180), width=2)

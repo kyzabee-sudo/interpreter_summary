@@ -397,14 +397,14 @@ async def _draft_lay_script(
         fallback = extract_lay_script(embedded_lay)
         if fallback:
             return fallback, lay_script_length_note(fallback) + "; recovered from the main draft"
-        return "", f"lay script failed ({_short_error(exc)})"
+        return "", f"video script failed ({_short_error(exc)})"
     script = extract_lay_script(raw)
     if script:
         return script, lay_script_length_note(script)
     fallback = extract_lay_script(embedded_lay)
     if fallback:
         return fallback, lay_script_length_note(fallback) + "; recovered from the main draft"
-    return "", "lay script omitted (the response was not a Lay Academic script)"
+    return "", "video script omitted (the response was not a Video Script)"
 
 
 async def _review_draft(

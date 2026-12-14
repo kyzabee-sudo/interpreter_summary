@@ -325,7 +325,7 @@ def length_hint(
         "contractions and possessives. "
         f"{video}"
         "Do not write a Reflection. Output only the post, with no preamble. "
-        "Do not append a Lay Academic script to this post. That script is a separate "
+        "Do not append a Video Script (the separate narration script) to this post. That script is a separate "
         "document, not this table. It also defaults to exactly 10 rows "
         f"(acceptable {LAY_ROW_LOW}–{LAY_ROW_HIGH}), in an academic tone for lay "
         "college graduates, with no Interpreting Interpreter branding and no sign-off. "
@@ -419,7 +419,7 @@ def video_length_note(rows: int) -> str:
 def lay_academic_length_hint() -> str:
     """Length rules for the separate Lay Academic script, not the on-camera table."""
     return (
-        "Lay Academic script: exactly 10 rows unless the user asks otherwise "
+        "Video Script: exactly 10 rows unless the user asks otherwise "
         f"(acceptable {LAY_ROW_LOW}–{LAY_ROW_HIGH}). "
         "Columns: #, Narration (spoken), On-screen caption, Image. "
         "Each narration is one or two formal sentences, written as spoken. "
@@ -443,7 +443,7 @@ def lay_academic_length_note(rows: int, notes: list[str] | None = None) -> str:
     else:
         status = "long"
     base = (
-        f"lay script {rows} rows ({status}; target 10, "
+        f"video script {rows} rows ({status}; target 10, "
         f"acceptable {LAY_ROW_LOW}–{LAY_ROW_HIGH})"
     )
     if notes:

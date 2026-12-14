@@ -21,7 +21,7 @@ USER renderer
 # Required at runtime (set as host secrets/env, never baked in):
 #   MCP_AUTH_TOKEN      >= 24 chars, bearer token for /mcp   (openssl rand -hex 32)
 #   PUBLIC_BASE_URL     e.g. https://renderer.example.com    (used for signed download links + host allow-list)
-# Optional: SIGNING_SECRET, DOWNLOAD_TTL_SECONDS, FIXTURE_AUDIO=xai|daniel, RENDER_JOBS, ELEVENLABS_API_KEY (reserved), OAUTH_* (see README)
+# Optional: SIGNING_SECRET, DOWNLOAD_TTL_SECONDS (default 604800 = 7 days), GCS_BUCKET, FIXTURE_AUDIO=xai|daniel, RENDER_JOBS, ELEVENLABS_API_KEY (reserved), OAUTH_* (see README)
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/healthz'%os.environ.get('PORT','3000'),timeout=4)" || exit 1
 CMD ["python", "-m", "app.server"]

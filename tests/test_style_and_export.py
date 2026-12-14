@@ -164,7 +164,7 @@ def test_no_video_script_mode_omits_the_on_camera_table_from_the_prompt():
     assert "The last row’s Text ends with" not in system
     assert "## The Summary\n\n## Video Script\n\n" not in system
     assert "Narration (spoken)" in system
-    assert "Lay Academic" in system
+    assert "separate narration script" in system
 
     user = build_user_prompt(include_video_script=False)
     assert "and a Video Script table" not in user
@@ -173,13 +173,13 @@ def test_no_video_script_mode_omits_the_on_camera_table_from_the_prompt():
     assert "The sentence must end" not in user
     assert "Do not write an on-camera Video Script" in user
     assert "Narration (spoken)" in user
-    assert "Do not append a Lay Academic script" in user
+    assert "Do not append a Video Script" in user
 
     hinted = length_hint(8, include_video_script=False)
     assert "Video script: about 10 rows" not in hinted
     assert 'The last row ends with "and I\'ll see you next time."' not in hinted
     assert "Do not write an on-camera Video Script table" in hinted
-    assert "Lay Academic" in hinted
+    assert "separate narration script" in hinted
     assert "After The Summary, add one HTML comment" in hinted
 
     stripped = strip_video_script_section(SAMPLE_SUMMARY_MARKDOWN)

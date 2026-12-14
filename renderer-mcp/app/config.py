@@ -19,7 +19,8 @@ class Config:
     auth_token: str = field(default_factory=lambda: os.environ.get("MCP_AUTH_TOKEN", ""))
     allow_no_auth: bool = field(default_factory=lambda: os.environ.get("ALLOW_NO_AUTH", "") == "1")
     signing_secret: str = field(default_factory=lambda: os.environ.get("SIGNING_SECRET", ""))
-    download_ttl: int = field(default_factory=lambda: _int("DOWNLOAD_TTL_SECONDS", 900))
+    download_ttl: int = field(default_factory=lambda: _int("DOWNLOAD_TTL_SECONDS", 604800))  # 7 days; needs GCS_BUCKET to survive restarts/scale-to-zero
+    gcs_bucket: str = field(default_factory=lambda: os.environ.get("GCS_BUCKET", "").strip())  # empty = local-only (tests/dev)
     job_retention: int = field(default_factory=lambda: _int("JOB_RETENTION_SECONDS", 3600))
     render_timeout: int = field(default_factory=lambda: _int("RENDER_TIMEOUT_SECONDS", 600))
     render_jobs: int = field(default_factory=lambda: _int("RENDER_JOBS", min(4, os.cpu_count() or 2)))

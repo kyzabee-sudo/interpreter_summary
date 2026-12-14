@@ -8,7 +8,7 @@
 - **MCP endpoint:** https://renderer-mcp-288663229745.us-central1.run.app/mcp (streamable HTTP, `Authorization: Bearer <token>`)
 - **Health check:** `/health` (note: Cloud Run's front end reserves `/healthz` on *.run.app and returns its own 404; the app serves both)
 - **Secret:** Secret Manager `renderer-mcp-token` → env `MCP_AUTH_TOKEN` (runtime SA 288663229745-compute@developer.gserviceaccount.com has secretAccessor)
-- **Settings:** max-instances 1, min-instances 0, cpu 2, memory 4Gi, `--no-cpu-throttling` (CPU stays on so background renders run between requests; instance-based billing, still scales to zero), timeout 600 s, concurrency 80, env RENDER_JOBS=2, allow unauthenticated (the app does its own bearer auth; /downloads links are HMAC-signed, 15 min)
+- **Settings:** max-instances 1, min-instances 0, cpu 2, memory 4Gi, `--no-cpu-throttling` (CPU stays on so background renders run between requests; instance-based billing, still scales to zero), timeout 600 s, concurrency 80, env RENDER_JOBS=2, allow unauthenticated (the app does its own bearer auth; /downloads links are HMAC-signed, 7 days (`DOWNLOAD_TTL_SECONDS=604800`); the signing key is derived from `MCP_AUTH_TOKEN` (Secret Manager), so it is stable across restarts)
 - **Secret:** Secret Manager `renderer-mcp-signing-key` → env `OAUTH_SIGNING_KEY` (HMAC root for OAuth client_ids, codes and JWTs; same runtime SA has secretAccessor)
 - **Secret:** Secret Manager `elevenlabs-api-key` → env `ELEVENLABS_API_KEY` (Kyler's key; same SA has secretAccessor)
 - **Env:** `PUBLIC_BASE_URL` = the base URL above. `ALLOW_NO_AUTH` is NOT set.
@@ -21,7 +21,7 @@ cd /workspace/renderer-mcp
 gcloud run deploy renderer-mcp --source . --region us-central1 --max-instances 1 --min-instances 0 --cpu 2 --memory 4Gi \
   --timeout 600 --concurrency 80 --no-cpu-throttling --allow-unauthenticated \
   --set-secrets MCP_AUTH_TOKEN=renderer-mcp-token:latest,OAUTH_SIGNING_KEY=renderer-mcp-signing-key:latest,ELEVENLABS_API_KEY=elevenlabs-api-key:latest \
-  --set-env-vars PUBLIC_BASE_URL=https://renderer-mcp-288663229745.us-central1.run.app,RENDER_JOBS=2
+  --set-env-vars PUBLIC_BASE_URL=https://renderer-mcp-288663229745.us-central1.run.app,RENDER_JOBS=2,GCS_BUCKET=boxwood-veld-512615-p5-renderer-artifacts,DOWNLOAD_TTL_SECONDS=604800
 ```
 `.gcloudignore` keeps .venv, tests, logs, mp4s out of the build upload.
 
@@ -47,7 +47,7 @@ Code: `app/package.py` (validation, image fetching, ElevenLabs TTS, project.json
 | Tool | Inputs | Returns |
 |---|---|---|
 | `render_package` | `package` (below), `files` (optional; ChatGPT-attached files, listed in `_meta["openai/fileParams"]`) | `job_id` right away (after validation), rows, words, voice_characters, warnings |
-| `render_job_status` | `job_id`, `wait_seconds` (0-45, default 20; long-polls) | state `queued/voice/layout/rendering/done/failed`, progress 0-1, and when done a fresh 15-min `download_url`, duration, size |
+| `render_job_status` | `job_id`, `wait_seconds` (0-45, default 20; long-polls) | state `queued/voice/layout/rendering/done/failed`, progress 0-1, and when done a fresh 7-day `download_url`, duration, size |
 | `get_sample_package` | none | a ready 3-row Benson package (image URLs valid 1 h) to pass straight to render_package |
 | `renderer_status`, `render_benson_row_one` | none | unchanged (status now also shows the voice budget) |
 
@@ -99,11 +99,11 @@ Last live run 2026-12-06: 14/14; 3-row sample → 35.6 s MP4, 1080×1920 h264 + 
 - 2 GiB + 4 render workers ran out of memory on a multi-scene render (instance killed, job lost). Now 4 GiB and RENDER_JOBS=2 (same speed on 2 vCPU).
 - Jobs live in instance memory/disk: if the instance restarts mid-render, render_job_status says unknown job_id; just resubmit.
 - The Cloud Build default service account (compute SA) needed `roles/cloudbuild.builds.builder` and `roles/run.builder` on the project before the first build worked.
-- Downloads live on the instance's disk. With concurrency 4 the autoscaler started extra instances during the CPU-heavy render and the download hit one without the file (404); concurrency 80 fixed it. If it ever recurs, move job output to object storage.
-- Scale-to-zero: a download link dies if the instance is recycled (idle ~15 min) — fine for the 15-minute link TTL.
+- Downloads live on the instance's disk. With concurrency 4 the autoscaler started extra instances during the CPU-heavy render and the download hit one without the file (404); concurrency 80 fixed it. (Fixed properly 2026-12-11: finished output is now also in object storage, see the scale-to-zero note.)
+- Scale-to-zero: finished MP4s + meta.json are uploaded to the private bucket `gs://boxwood-veld-512615-p5-renderer-artifacts/jobs/<job_id>/` (`GCS_BUCKET`), so 7-day links keep working after the instance is recycled; `/downloads` serves the local file if present, else streams from GCS, and `render_job_status` can re-issue a link for a finished job after a restart. The bucket has uniform access, public access prevention enforced and lifecycle rules that delete `jobs/` after 8 days and `tts-cache/` after 30 days; the runtime SA has `roles/storage.objectAdmin` on it only. Only running jobs are lost on restart.
 
 ## Step 3: staged workflow + review_render (added 2026-12-11, NOT yet deployed)
-Code: `app/review.py` (review), `app/script.py` (Lay Academic parsing, approval table, Commons search), staging in `app/server.py` / `app/package.py`.
+Code: `app/review.py` (review), `app/script.py` (Video Script parsing, approval table, Commons search), staging in `app/server.py` / `app/package.py`.
 
 Tool order the ChatGPT agent should follow (the server `instructions` say the same):
 1. Summary written **without** the on-camera "my voice" Video Script table (interpreter_summary `--no-video-script`).

@@ -3,7 +3,7 @@
 Step 2 (full reels from a validated package, Daniel TTS on the server, job pattern): see **DEPLOY.md → Step 2** for the tool schema, image rules and an example prompt.
 Tools: `parse_lay_script`, `search_images`, `stage_package`, `start_render`, `render_job_status`, `review_render`, `render_package` (one-step, needs `script_approved`), `get_sample_package`, plus the step-1 tools below. Step 3 (staged workflow, review_render, picture-variety rule): see **DEPLOY.md → Step 3**.
 
-When ChatGPT drafts the article first, run the summarizer with `--no-video-script` (`summarize_pdf(..., include_video_script=False)`). That leaves out the on-camera Video Script table. The narration for the staged tools is the Lay Academic script. See [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md).
+When ChatGPT drafts the article first, run the summarizer with `--no-video-script` (`summarize_pdf(..., include_video_script=False)`). That leaves out the on-camera Video Script table. The narration for the staged tools is the Video Script (formerly called the Lay Academic script). See [docs/chatgpt-workflow.md](../docs/chatgpt-workflow.md).
 
 A ChatGPT workspace agent (or any MCP client) can call two tools:
 
@@ -26,7 +26,9 @@ No shell, no paths, no parameters: the tool schemas have empty `properties`. One
 | `MCP_AUTH_TOKEN` | yes* | ≥24 chars. Bearer token for `/mcp`. `openssl rand -hex 32` |
 | `PUBLIC_BASE_URL` | yes (cloud) | e.g. `https://renderer.example.com`; used for download links and Host allow-list |
 | `SIGNING_SECRET` | no | HMAC key for download links; default derived from the token |
-| `DOWNLOAD_TTL_SECONDS` | no | default 900 |
+| `DOWNLOAD_TTL_SECONDS` | no | default 604800 (7 days). Links only survive scale-to-zero/restarts when `GCS_BUCKET` is set |
+| `GCS_BUCKET` | no | private Cloud Storage bucket; finished MP4s + meta.json are uploaded to `jobs/<job_id>/` and `/downloads` falls back to it when the local job folder is gone. Empty = local-only (dev/tests). Uses the service account's default credentials |
+| `TTS_CACHE_DIR` | no | default `/tmp/renderer-tts-cache`. Local layer of the automatic narration cache; the GCS layer is `tts-cache/<sha256>.{mp3,json}` in `GCS_BUCKET`. A row is reused when voice, model, output format, seed, voice settings, its spoken text and the neighbouring rows' spoken text are unchanged; `render_job_status` reports `tts_cache_hits` / `tts_cache_misses`. `TTS_CACHE_DISABLED=1` turns the local layer off |
 | `JOB_RETENTION_SECONDS` | no | default 3600; old job folders are deleted on the next render |
 | `FIXTURE_AUDIO` | no | `xai` (default) or `daniel` |
 | `RENDER_JOBS` | no | parallel frame workers, default min(4, CPUs) |

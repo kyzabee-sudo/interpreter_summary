@@ -91,7 +91,7 @@ def main():
         if top < 0 or bot > R.H: lay.append(f'outside frame: {txt}')
         if bot > tl['logo_box'][1] and x0 + w > tl['logo_box'][0]: lay.append(f'overlaps logo: {txt}')
         for ln_ in lines[:-1]:
-            if ln_.split()[-1].lower().strip(',.') in R.STOP: lay.append(f'line ends on small word: {ln_}')
+            if R.ends_on_small_word(ln_): lay.append(f'line ends on small word: {ln_}')
         if len(txt.split()) > 7: lay.append(f'>7 words ({len(txt.split())}): {txt}')
     add('caption layout (<=2 lines, >=60 px margins, inside frame, clear of logo, no dangling small words, <=7 words)', not lay, '; '.join(lay))
     lb = tl['logo_box']

@@ -139,7 +139,7 @@ Do not leave a straight apostrophe in I’ll or Nephi’s.
 excludes the closing block quote. Follow the page-scaled band in the user \
 prompt. Do not aim at a different fixed range.
 
-Do not append a Lay Academic script, a Post Caption, or Image Sources. \
+Do not append a Video Script (the separate narration script), a Post Caption, or Image Sources. \
 That script is a separate document, never a section of this post, and it is \
 saved as its own file. The headings below are the whole post.
 
@@ -155,9 +155,9 @@ Return Markdown with these headings, in this order, and no others:
 
 ## Video Script
 
-Lay Academic script (separate document; do not write it in this post):
-A second file, "<article> - Lay Academic Script.docx", holds an alternate \
-video script for lay college graduates. Academic tone, formal wording, and \
+Video Script (separate document; do not write it in this post):
+A second file, "<article> - Video Script.docx", holds the narration \
+script for lay college graduates. Academic tone, formal wording, and \
 the same job: summarise this article so it is interesting and relevant to a \
 lay viewer. No Interpreting Interpreter branding and no series format in the \
 title or the narration. No sign-off ("and I'll see you next time", "welcome \
@@ -211,7 +211,7 @@ def omit_on_camera_script_from_style(guide: str) -> str:
         "After The Summary, add exactly this HTML comment and nothing else:",
     )
     start = text.find("5. **Video Script**")
-    end = text.find("## Lay Academic script")
+    end = text.find("## Video Script (separate file)")
     if start != -1 and end > start:
         text = (
             text[:start]
@@ -315,7 +315,7 @@ def build_user_prompt(
         "Summary length excludes locator parentheticals (link to \"…\"; page N) and follows the page-scaled band below.",
         length_line,
         "Do not write a Reflection section.",
-        "Do not append a Lay Academic script, a Post Caption, or Image Sources. That script is a separate document.",
+        "Do not append a Video Script (the separate narration script), a Post Caption, or Image Sources. That script is a separate document.",
     ]
     if pagination_hint and pagination_hint.strip():
         parts.extend(["", "Printed pagination for the attached PDF:", pagination_hint.strip()])
@@ -330,7 +330,7 @@ def build_user_prompt(
                 "",
                 "Do not write an on-camera Video Script table, a ## Video Script heading, or the sign-off. "
                 "Ignore any on-camera Video Script still visible in the house style. "
-                "The post ends after The Summary. The Lay Academic script is still a separate document.",
+                "The post ends after The Summary. The Video Script is still a separate document.",
             ]
         )
     return "\n".join(parts)
@@ -343,8 +343,8 @@ def default_system_prompt(*, include_video_script: bool = True) -> str:
 
 
 LAY_ACADEMIC_SYSTEM_PROMPT = """\
-You write a Lay Academic video script for one Interpreter journal article. \
-Output only the Lay Academic script. The first characters are the markdown \
+You write the Video Script (narration script) for one Interpreter journal article. \
+Output only the Video Script. The first characters are the markdown \
 title. No planning, no search narration, and no Interpreting Interpreter post.
 
 Audience: a lay college graduate. Academic tone, formal wording, full forms \
@@ -425,7 +425,7 @@ After the table:
 
 Interpreting Interpreter: <Topic>
 
-The topic is the script title without the ": Lay Academic Script" suffix. \
+The topic is the script title without the ": Video Script" suffix. \
 This is the only place the series name appears. Do not add an author, a \
 byline, or "By Kyler Rasmussen". An end card and every credit line have no \
 author line. Do not name Kyler Rasmussen in this script.
@@ -441,11 +441,11 @@ an author line.
 Shape to copy. A real script numbers every row from 1 through 10. The \
 miniature below skips rows 2–9 and exists only to show the markup:
 
-# Copper Tokens: Lay Academic Script
+# Copper Tokens: Video Script
 
 Alternate script for A. Sample Scholar, "Copper, Covenants, and the Case of the Missing Ingots," Interpreter 99.
 
-## Video Script (Lay Academic Version)
+## Video Script
 
 | # | Narration (spoken) | On-screen caption | Image |
 | --- | --- | --- | --- |
@@ -478,7 +478,7 @@ def build_lay_academic_user_prompt(
             "that was not sent.\n\n"
         )
     return (
-        "Write the Lay Academic script for this article. Output only that script. "
+        "Write the Video Script for this article. Output only that script. "
         "Start with the markdown title. The article is the source of truth. "
         "The draft below is a briefing you may use for scope, not a voice to copy. "
         "Do not copy its sign-off, its first person, or its on-camera table. "
