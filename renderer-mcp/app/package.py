@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .config import Config
 from . import renderer as R
 from . import review as RV
+from .documentary import Graphic, materialize_package
 
 log = logging.getLogger("renderer-mcp.package")
 Image.MAX_IMAGE_PIXELS = 80_000_000
@@ -48,6 +49,7 @@ class Quote(BaseModel):
 
 
 class Shot(BaseModel):
+    graphic: Graphic | None = Field(default=None, description="Experimental documentary editorial graphic. Instead of image or quote; requires package.style=documentary.")
     at: str = Field(description="Phrase copied from this row's on-screen caption text; the shot starts just before it.")
     image: str | None = Field(default=None, description="Image reference (same forms as Row.image). Give image or quote.")
     quote: Quote | None = Field(default=None, description="Show a quote card instead of an image.")
@@ -55,6 +57,7 @@ class Shot(BaseModel):
 
 
 class Row(BaseModel):
+    graphic: Graphic | None = Field(default=None, description="Experimental documentary editorial graphic. Instead of image or quote; requires package.style=documentary.")
     narration: str = Field(description="What the voice says for this row (one or two sentences).")
     caption: str | None = Field(default=None, description="On-screen caption text if it differs from the narration (e.g. '1803' vs 'eighteen oh three'). Normally omit.")
     image: str | None = Field(default=None, description="Main image: an https:// URL, 'file:<file_name>' or 'file:<index>' for a file in `files`, or a small data:image/...;base64 URI. Required unless `quote` is given.")
@@ -65,6 +68,7 @@ class Row(BaseModel):
 
 
 class Package(BaseModel):
+    style: Literal["classic", "documentary"] = Field(default="classic", description="Opt-in documentary editorial graphics; classic packages remain unchanged.")
     title: str = Field(description="Article/reel title, shown on the end card (max 70 characters).")
     slug: str | None = Field(default=None, description="Short file-name slug, e.g. 'benson-skeptic'. Default: derived from title.")
     rows: list[Row] = Field(description="Ordered script rows (1-20). Aim for 230-300 words total (90-120 s).")
@@ -264,6 +268,11 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
     except PackageError as e: errs.append(str(e)); voice = DANIEL
     if errs: raise PackageError("; ".join(errs))
 
+    try:
+        pkg, graphic_labels = materialize_package(pkg, cfg.renderer_dir / "fonts" / "Montserrat-VariableFont_wght.ttf")
+    except (ValueError, OSError) as e:
+        raise PackageError(str(e)) from e
+
     tts = _tts_module(cfg); job_id = uuid.uuid4().hex; job = cfg.jobs_dir / job_id
     cfg.jobs_dir.mkdir(parents=True, exist_ok=True); R.cleanup_old_jobs(cfg); job.mkdir()
     try:
@@ -314,7 +323,7 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
                 name = f"img_{n:02d}.{ext}"; (job / "images" / name).write_bytes(b)
                 try: fp = RV.fingerprint(b)
                 except Exception: fp = None
-                return ref, dict(name=name, size=size, fp=fp), None
+                return ref, dict(name=name, size=size, fp=fp, graphic_label=graphic_labels.get(ref)), None
             except PackageError as e: return ref, None, str(e)
             except Exception as e: return ref, None, f"download failed ({type(e).__name__})"
         def grab_audio(row):
