@@ -1,4 +1,4 @@
-# Documentary renderer — experimental v0.1
+# Documentary renderer — experimental
 
 Opt in with `package.style = "documentary"`. Classic is the default.
 Use a `graphic` instead of an image or quote on any row or extra shot.
@@ -32,8 +32,7 @@ Example row (illustrative Benson comparison; verify wording before publication):
 
 Graphics are generated as deterministic 1080x1920 PNGs using bundled Montserrat,
 with the lower region left clear for existing captions and logo. They are static
-for readability; timed reveals can be prototyped with extra shots, subject to
-existing image-variety checks (similar graphics may be flagged). They pass through
+by default for readability. An optional narrated comparison reveal is described below. They pass through
 normal decoding, staging, approval, and rendering. The approval table includes
 their complete text and source; the picture sheet shows the actual graphic.
 No TTS calls occur during graphic generation.
@@ -67,6 +66,35 @@ stage a mixed classic/graphic Benson package, inspect the contact sheet,
 then render with approved saved audio and run review_render. Repeat with
 a Wicke comparison. Confirm unchanged classic renders and cache behavior.
 
-Deferred: actual animated graphics, two-image layouts, caption emphasis,
-background music, and a separate staging environment. This first version is a
-static graphics proof of concept, not a completed documentary renderer.
+Deferred: artwork inside the animated cards, animated timelines, caption
+emphasis, background music, and a separate staging environment.
+
+
+## v0.2: narrated comparison reveals
+
+Use one animation by default, two only when the second explains a new point.
+Replace a shot rather than adding runtime. In a comparison graphic, add:
+
+```json
+"animation": {
+  "reveal_at": "threw Thomas Paine’s",
+  "emphasis_at": "to read it",
+  "emphasis": "The Age of Reason"
+}
+```
+
+The second panel wipes in at the first named caption cue. The optional emphasis
+wipes into both panels at a later cue; provide both emphasis fields or neither.
+Use unique, ordered phrases wholly inside the same shot. Leave enough time
+after each cue to finish the reveal. Use a short editorial emphasis label, not
+an invented quotation. The approval sheet shows the final state and labels the
+cue phrases. The animated scene uses larger type, a lower caption lane, and an
+attribution line above the player-control margin. The photo and static paths
+keep their existing captions and layout. Existing audio and TTS cache keys
+are not changed by these visual settings. If using an audio override without a
+word timing sidecar, check cue placement in playback; timing is estimated.
+
+For acceptance, preview a frame before, during and after the reveal at phone
+width, and use the same saved audio comparison. Don't run server transcription
+if the test requires zero ElevenLabs calls. Keep this opt-in and staging-only
+until classic regression and an ordinary workspace pilot are verified.

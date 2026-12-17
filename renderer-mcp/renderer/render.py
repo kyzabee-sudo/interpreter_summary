@@ -93,6 +93,38 @@ def ffprobe_dur(p):
 
 def tup(x): return tuple(int(v) for v in x)
 
+# These coordinates match app.documentary's fully revealed approval still.
+DOC_BG = (12, 39, 44)
+DOC_GOLD = (226, 201, 142)
+DOC_RIGHT = (551, 344, 1005, 1192)
+DOC_HIGHLIGHTS = ((100, 1038, 504, 1152), (576, 1038, 980, 1152))
+DOC_PANEL = (24, 60, 65)
+DOC_CAPTION_Y = 1395
+
+def documentary_frame(base, now, reveal, emphasis=None):
+    """Mask parts of the approval still until their approved word cues."""
+    def progress(at, seconds):
+        if at is None:
+            return 1.
+        t = min(max((now - at) / seconds, 0.), 1.)
+        return t * t * (3 - 2 * t)
+    r, h = progress(reveal, .50), progress(emphasis, .32)
+    if r == h == 1:
+        return base
+    out = base.copy()
+    d = ImageDraw.Draw(out)
+    for x0, y0, x1, y1 in DOC_HIGHLIGHTS:
+        hide = min(x1, round(x0 + (x1 - x0) * h))
+        if hide < x1:
+            d.rectangle((hide, y0, x1, y1), fill=DOC_PANEL)
+    if r < 1:
+        x0, y0, x1, y1 = DOC_RIGHT
+        edge = round(x0 + (x1 - x0) * r)
+        d.rectangle((edge, y0, x1, y1), fill=DOC_BG)
+        if r > 0:
+            d.line((edge, y0 + 5, edge, y1 - 5), fill=DOC_GOLD, width=4)
+    return out
+
 class Project:
     def __init__(self, path):
         self.path = os.path.abspath(path); self.dir = os.path.dirname(self.path)
@@ -248,7 +280,16 @@ class Project:
                            kind=s.get('move', 'zoom_in'), label=s.get('label', f'scene {k}')))
         for k, s in enumerate(sc): s['end'] = sc[k + 1]['start'] if k + 1 < len(sc) else self.ENDSTART
         self._base_size = {}
-        for s in sc: self.attach_motion(s)
+        for s in sc:
+            self.attach_motion(s)
+            anim = s['spec'].get('documentary_animation')
+            if anim:
+                row = R[s['spec']['row']]
+                reveal = self.at(row, anim['reveal_at']) + self.c['lead_in']
+                emphasis = self.at(row, anim['emphasis_at']) + self.c['lead_in'] if anim.get('emphasis_at') else None
+                if not s['start'] <= reveal < s['end'] - .55 or emphasis is not None and not reveal + .50 <= emphasis < s['end'] - .35:
+                    raise SystemExit(f"{s['label']}: documentary cues leave too little time to reveal both panels")
+                s['documentary_times'] = (reveal, emphasis)
         self.scenes = sc
 
     def base_size(self, s):
@@ -394,14 +435,22 @@ class Project:
         if tt >= self.ENDSTART:
             if self._end is None: self._end = self.endcard()
             fr = self._end.copy().convert('RGBA'); self.stamp_logo(fr); return fr.convert('RGB')
-        fr = None; sc = self.scenes
+        fr = None; sc = self.scenes; caption_y = self.c['caption_y']
         for k, s in enumerate(sc):
             lo = s['start'] - (0 if s['hard'] else XF / 2)
             hi = s['end'] + (0 if (k + 1 < len(sc) and sc[k + 1]['hard']) else XF / 2)
             if not (lo <= tt < hi): continue
-            if k not in cache: cache[k] = self.make_source(s['src'])
             dur = s['end'] - s['start']; u = min(max((tt - s['start']) / dur, 0), 1) if dur > 0 else 0
-            im = self.frame(s, cache[k], u)
+            if 'documentary_times' in s:
+                # The documentary card is already full-frame; keep composition and text pixel-aligned.
+                key = ('documentary', k)
+                if key not in cache:
+                    cache[key] = Image.open(self.img(s['src']['image'])).convert('RGB').resize((W, H))
+                im = documentary_frame(cache[key], tt, *s['documentary_times'])
+                caption_y = DOC_CAPTION_Y
+            else:
+                if k not in cache: cache[k] = self.make_source(s['src'])
+                im = self.frame(s, cache[k], u)
             if fr is None: fr = im
             else: fr = Image.blend(fr, im, min(max((tt - (s['start'] - XF / 2)) / XF, 0), 1))
         if fr is None:
@@ -410,7 +459,7 @@ class Project:
         fr = fr.convert('RGBA')
         for st, en, txt in self.caps:
             if st <= tt < en:
-                ci, _ = self.capimg(txt); fr.alpha_composite(ci, ((W - ci.width) // 2, self.c['caption_y'] - ci.height // 2)); break
+                ci, _ = self.capimg(txt); fr.alpha_composite(ci, ((W - ci.width) // 2, caption_y - ci.height // 2)); break
         self.stamp_logo(fr)
         return fr.convert('RGB')
 
@@ -531,3 +580,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

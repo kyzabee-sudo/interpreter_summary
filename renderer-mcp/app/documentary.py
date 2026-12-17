@@ -28,6 +28,19 @@ class Item(BaseModel):
     detail: str = Field(min_length=1, max_length=115)
 
 
+class Animation(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reveal_at: str = Field(min_length=1, max_length=80, description="Unique phrase in the row caption to reveal the second panel.")
+    emphasis_at: str | None = Field(default=None, min_length=1, max_length=80, description="Optional later unique caption phrase to reveal shared emphasis.")
+    emphasis: str | None = Field(default=None, min_length=1, max_length=36, description="Short editorial label highlighted in both panels, without quotation marks.")
+
+    @model_validator(mode="after")
+    def check_pair(self):
+        if bool(self.emphasis_at) != bool(self.emphasis):
+            raise ValueError("emphasis_at and emphasis must be supplied together")
+        return self
+
+
 class Graphic(BaseModel):
     """Editorial graphic, not a photograph or historical facsimile."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -37,9 +50,12 @@ class Graphic(BaseModel):
     excerpt: str | None = Field(default=None, min_length=1, max_length=300)
     highlight: str | None = Field(default=None, min_length=1, max_length=90)
     attribution: str = Field(default="", max_length=140)
+    animation: Animation | None = None
 
     @model_validator(mode="after")
     def check_content(self):
+        if self.animation and self.kind != "comparison":
+            raise ValueError("animation is only supported for comparison graphics")
         if self.kind == "source_highlight":
             if self.items or not self.excerpt or not self.highlight or not self.attribution:
                 raise ValueError("source_highlight needs excerpt, highlight and attribution; no items")
@@ -108,7 +124,18 @@ def compose(graphic: Graphic, font_path: Path) -> bytes:
     fit(graphic.heading, (76, 185, 928, 145), 60, 42, "SemiBold")
     bottom = 1055 if graphic.attribution and graphic.kind != "source_highlight" else 1135
 
-    if graphic.kind == "comparison":
+    if graphic.animation:
+        for i, item in enumerate(graphic.items):
+            x = 76 + 476 * i
+            panel((x, 345, x + 452, 1190))
+            d.text((x + 32, 406), f"0{i + 1}", font=font(36, "SemiBold"), fill=GOLD, anchor="lt")
+            fit(item.label, (x + 32, 485, 388, 170), 60, 42, "SemiBold")
+            d.line((x + 32, 668, x + 420, 668), fill=GOLD, width=3)
+            fit(item.detail, (x + 32, 726, 388, 272), 44, 36)
+            if graphic.animation.emphasis:
+                d.rounded_rectangle((x + 26, 1040, x + 426, 1150), radius=14, fill=GOLD)
+                fit(graphic.animation.emphasis, (x + 46, 1059, 360, 76), 36, 28, "SemiBold", BG)
+    elif graphic.kind == "comparison":
         for i, item in enumerate(graphic.items):
             x = 76 + 476 * i
             panel((x, 345, x + 452, bottom))
@@ -163,7 +190,10 @@ def compose(graphic: Graphic, font_path: Path) -> bytes:
         fit(graphic.attribution, (112, 955, 856, 140), 34, 28, "SemiBold", DIM)
 
     if graphic.attribution and graphic.kind != "source_highlight":
-        fit(graphic.attribution, (76, 1080, 928, 88), 30, 26, "Regular", DIM)
+        if graphic.animation:
+            fit(graphic.attribution, (76, 1540, 804, 120), 36, 32, "Regular", DIM)
+        else:
+            fit(graphic.attribution, (76, 1080, 928, 88), 30, 26, "Regular", DIM)
     out = io.BytesIO()
     im.save(out, "PNG", optimize=True)
     return out.getvalue()
@@ -182,6 +212,8 @@ def materialize_package(package, font_path: Path):
         raise ValueError("documentary package exceeds row or shot limits")
     if package.style != "documentary":
         raise ValueError("graphic requires explicit package.style='documentary'")
+    if sum(s.graphic.animation is not None for s in graphics) > 2:
+        raise ValueError("use at most two animated comparison scenes per video")
     pkg = package.model_copy(deep=True)
     labels = {}
     for row in pkg.rows:
@@ -199,4 +231,10 @@ def materialize_package(package, font_path: Path):
             shot.image = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
             shot.motion = "static"
             labels[shot.image] = f"{g.kind.replace('_', ' ')}: {g.heading}"
+            if g.animation:
+                labels[shot.image] += f" (second panel at: {g.animation.reveal_at}"
+                if g.animation.emphasis_at:
+                    labels[shot.image] += f"; shared highlight at: {g.animation.emphasis_at}"
+                labels[shot.image] += ")"
     return pkg, labels
+
