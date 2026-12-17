@@ -93,6 +93,13 @@ def ffprobe_dur(p):
 
 def tup(x): return tuple(int(v) for v in x)
 
+def effect_renderer():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("interpreter_editorial_motion", os.path.join(HERE, "editorial_motion.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 # These coordinates match app.documentary's fully revealed approval still.
 DOC_BG = (12, 39, 44)
 DOC_GOLD = (226, 201, 142)
@@ -280,6 +287,7 @@ class Project:
                            kind=s.get('move', 'zoom_in'), label=s.get('label', f'scene {k}')))
         for k, s in enumerate(sc): s['end'] = sc[k + 1]['start'] if k + 1 < len(sc) else self.ENDSTART
         self._base_size = {}
+        self._effects = effect_renderer() if any(s['spec'].get('documentary_effect') for s in sc) else None
         for s in sc:
             self.attach_motion(s)
             anim = s['spec'].get('documentary_animation')
@@ -290,6 +298,15 @@ class Project:
                 if not s['start'] <= reveal < s['end'] - .55 or emphasis is not None and not reveal + .50 <= emphasis < s['end'] - .35:
                     raise SystemExit(f"{s['label']}: documentary cues leave too little time to reveal both panels")
                 s['documentary_times'] = (reveal, emphasis)
+            effect = s['spec'].get('documentary_effect')
+            if effect:
+                length = self._effects.DURATIONS[effect['name']]
+                row = R[s['spec']['row']]
+                times = [self.at(row, x) + self.c['lead_in'] for x in effect['cues']]
+                if (not times or times[0] < s['start'] - 1e-6 or times[-1] + length > s['end'] or
+                        any(b-a < length for a,b in zip(times,times[1:]))):
+                    raise SystemExit(f"{s['label']}: documentary effect cues leave too little time to finish")
+                s['effect_times'] = times
         self.scenes = sc
 
     def base_size(self, s):
@@ -448,6 +465,16 @@ class Project:
                     cache[key] = Image.open(self.img(s['src']['image'])).convert('RGB').resize((W, H))
                 im = documentary_frame(cache[key], tt, *s['documentary_times'])
                 caption_y = DOC_CAPTION_Y
+            elif 'effect_times' in s:
+                effect = s['spec']['documentary_effect']
+                key = ('effect', k)
+                if key not in cache:
+                    if effect['name'] == 'archive_spotlight':
+                        cache[key] = self.frame(s, self.make_source(s['src']), 0)
+                    else:
+                        cache[key] = Image.open(self.img(s['src']['image'])).convert('RGB').resize((W, H))
+                im = self._effects.paint(cache[key], effect['name'], tt, s['effect_times'], effect['geometry'])
+                caption_y = DOC_CAPTION_Y
             else:
                 if k not in cache: cache[k] = self.make_source(s['src'])
                 im = self.frame(s, cache[k], u)
@@ -471,7 +498,11 @@ class Project:
                     rows=[(r['i'], round(r['start'], 2), round(r['dur'], 2)) for r in self.rows],
                     caps=[[round(a, 2), round(b, 2), t, self.capimg(t)[1], list(self.capimg(t)[0].size)] for a, b, t in self.caps],
                     scenes=[dict(i=i, start=round(s['start'], 2), end=round(s['end'], 2), hard=s['hard'], label=s['label'],
-                                 source_type=(s['src']['type'] if isinstance(s['src'], dict) else 'card'), **s['motion'])
+                                 source_type=(s['src']['type'] if isinstance(s['src'], dict) else 'card'),
+                                 **s['motion'],
+                                 **({'editorial_effect': s['spec']['documentary_effect']['name'],
+                                     'effect_times': [round(t, 3) for t in s['effect_times']],
+                                     'caption_y': DOC_CAPTION_Y} if 'effect_times' in s else {}))
                             for i, s in enumerate(self.scenes)])
 
 def spoken_words(d):

@@ -17,7 +17,8 @@ from .credits import normalize_credits
 from . import renderer as R
 from . import review as RV
 from .tts_cache import TTSCache, cache_key
-from .documentary import Graphic, materialize_package
+from .documentary import Graphic, compose, materialize_package
+from .effect_catalog import EditorialEffect
 
 log = logging.getLogger("renderer-mcp.package")
 Image.MAX_IMAGE_PIXELS = 80_000_000
@@ -54,6 +55,7 @@ class Quote(BaseModel):
 
 class Shot(BaseModel):
     graphic: Graphic | None = Field(default=None, description="Experimental documentary editorial graphic. Instead of image or quote; requires package.style=documentary.")
+    effect: EditorialEffect | None = Field(default=None, description="Use archive_spotlight directly on an image; use graphic.effect for graphics.")
     at: str = Field(description="Phrase copied from this row's on-screen caption text; the shot starts just before it.")
     image: str | None = Field(default=None, description="Image reference (same forms as Row.image). Give image or quote.")
     quote: Quote | None = Field(default=None, description="Show a quote card instead of an image.")
@@ -62,6 +64,7 @@ class Shot(BaseModel):
 
 class Row(BaseModel):
     graphic: Graphic | None = Field(default=None, description="Experimental documentary editorial graphic. Instead of image or quote; requires package.style=documentary.")
+    effect: EditorialEffect | None = Field(default=None, description="Use archive_spotlight directly on an image; use graphic.effect for graphics.")
     narration: str = Field(description="What the voice says for this row (one or two sentences).")
     caption: str | None = Field(default=None, description="On-screen caption text if it differs from the narration (e.g. '1803' vs 'eighteen oh three'). Normally omit.")
     image: str | None = Field(default=None, description="Main image: an https:// URL, 'file:<file_name>' or 'file:<index>' for a file in `files`, or a small data:image/...;base64 URI. Required unless `quote` is given.")
@@ -273,6 +276,13 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
     except PackageError as e: errs.append(str(e)); voice = DANIEL
     if errs: raise PackageError("; ".join(errs))
 
+    shots_all = [s for row in pkg.rows for s in [row, *row.extra_shots]]
+    if sum(bool(s.effect or (s.graphic and (s.graphic.animation or s.graphic.effect))) for s in shots_all) > 2:
+        raise PackageError("use at most two animated documentary scenes per video")
+    for shot in shots_all:
+        if shot.effect and (pkg.style != "documentary" or shot.effect.name != "archive_spotlight" or
+                            not shot.image or shot.graphic or shot.quote or shot.motion not in (None, "static")):
+            raise PackageError("shot-level effect requires archive_spotlight on a static image in documentary mode")
     try:
         pkg, graphic_labels = materialize_package(pkg, cfg.renderer_dir / "fonts" / "Montserrat-VariableFont_wght.ttf")
     except (ValueError, OSError) as e:
@@ -308,18 +318,18 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
                 return [j for j in range(len(cw)) if words and cw[j:j + len(words)] == words]
             for j, shot in enumerate(shots):
                 anim = shot.graphic.animation if shot.graphic else None
-                if not anim:
+                effect = shot.effect or (shot.graphic.effect if shot.graphic else None)
+                if not (anim or effect):
                     continue
                 lo = cue_matches(shot.at) if j else [-1]
                 hi = cue_matches(shots[j + 1].at) if j + 1 < len(shots) else [len(cw)]
-                cues = [cue_matches(anim.reveal_at)]
-                if anim.emphasis_at:
-                    cues.append(cue_matches(anim.emphasis_at))
+                phrases = effect.cues if effect else [anim.reveal_at] + ([anim.emphasis_at] if anim.emphasis_at else [])
+                cues = [cue_matches(cue) for cue in phrases]
                 positions = [lo, *cues, hi]
                 if any(len(pos) != 1 for pos in positions) or any(a[0] >= b[0] for a, b in zip(positions, positions[1:])):
-                    errs.append(p + "animation cues must be unique, ordered, and within the graphic shot")
+                    errs.append(p + "animation cues must be unique, ordered, and within the graphic shot or image shot")
                 if r.audio:
-                    warns.append(p + "animated comparison uses estimated cues for uploaded audio; review sync in playback")
+                    warns.append(p + "animated scene uses estimated cues for uploaded audio; review sync in playback")
             for q in [r.quote] + [s.quote for s in r.extra_shots]:
                 if q and (not q.text.strip() or len(q.text) > 320 or len(q.attribution) > 140 or len(q.heading or "") > 40):
                     errs.append(p + "quote: text 1-320, attribution <= 140, heading <= 40 characters")
@@ -386,7 +396,13 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
             if pkg.allow_repeated_images: warns.append(msg)
             else: raise PackageError(msg + ". Give each shot its own topical image (see search_images), or set allow_repeated_images only if Kyler asked for the repeat")
         elif variety["repeated"]: warns.append("some pictures repeat: " + "; ".join(", ".join(r["shots"]) for r in variety["repeated"]))
+        effects = [{"row": i, "shot": j, "name": (s.effect or s.graphic.effect).name,
+                    "cues": (s.effect or s.graphic.effect).cues,
+                    **({"region": s.effect.region} if s.effect else {})}
+                   for i, row in enumerate(pkg.rows, 1) for j, s in enumerate([row, *row.extra_shots], 1)
+                   if s.effect or (s.graphic and s.graphic.effect)]
         meta = dict(job_id=job_id, title=pkg.title.strip(), slug=slugify(pkg.slug or pkg.title), voice=voice, rows=len(rows),
+                    editorial_effects=effects,
                     words=total_words, tts_chars=total_chars, warnings=warns, credit_lines=credit_lines, image_variety=variety)
         return dict(job=job, meta=meta, rows=rows, refs=refs, pkg=pkg)
     except Exception:
@@ -486,8 +502,20 @@ def build_project(cfg: Config, v: dict, fallback: set) -> Path:
                 if anim.emphasis_at:
                     sc["documentary_animation"]["emphasis_at"] = " ".join(norm_words(anim.emphasis_at))
                 sc["hard"] = True
-            elif scenes and scenes[-1].get("documentary_animation"):
-                sc["hard"] = True
+            else:
+                effect = shot.effect or (shot.graphic.effect if shot.graphic else None)
+                if effect:
+                    geo = {}
+                    if shot.graphic and effect.name in ("timeline_steps", "quote_underline", "quote_isolate"):
+                        compose(shot.graphic, cfg.renderer_dir / "fonts" / "Montserrat-VariableFont_wght.ttf", geo)
+                    if effect.region:
+                        geo["region"] = effect.region
+                        sc["move"] = "static"
+                    sc["documentary_effect"] = {"name": effect.name, "cues": [" ".join(norm_words(c)) for c in effect.cues],
+                                                "geometry": geo}
+                    sc["hard"] = True
+                elif scenes and (scenes[-1].get("documentary_animation") or scenes[-1].get("documentary_effect")):
+                    sc["hard"] = True
             scenes.append(sc)
     title_lines = wrap_lines(meta["title"], 24)[:3]
     P = {"output_name": "video", "post_caption": pkg.post_caption or f"Interpreting Interpreter: {meta['title']}",

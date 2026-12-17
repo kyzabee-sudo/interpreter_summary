@@ -1,7 +1,7 @@
 """Helpers for the staged workflow: Video Script -> package skeleton, the hand-over table, image search."""
 import io, re
 import httpx
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 from . import review as RV
 from .credits import OWN_CREDIT, is_own_article_material, normalize_credit
 
@@ -81,6 +81,9 @@ def handout_markdown(meta: dict, rows: list[dict], refs: dict) -> str:
                         label += f" — {graphic.excerpt} (highlight: {graphic.highlight})"
                     if graphic.attribution:
                         label += f" — Source: {graphic.attribution}"
+            effect = ([r] + list(r.extra_shots))[k - 1].effect
+            if effect:
+                label += f" — {effect.name} on “{effect.cues[0]}”; boxed region shown in picture sheet"
             shots.append(f"{k}. {label}" + (f" (from “{at}”)" if at else ""))
         lines.append(f"| {row['i']} | {esc(row['narration'])} | {esc(row['caption'] if row['caption'] != row['narration'] else '')} | {esc('; '.join(shots))} |")
     if meta.get("warnings"): lines += ["", "Warnings: " + "; ".join(meta["warnings"])]
@@ -92,12 +95,23 @@ def image_sheet(job, rows: list[dict], refs: dict) -> bytes:
     tiles = []
     for row in rows:
         r = row["row"]
-        for k, what in enumerate([r.image] + [s.image for s in r.extra_shots], 1):
-            if what: tiles.append((f"r{row['i']} s{k}", job / "images" / refs[what.strip()]["name"]))
+        for k, shot in enumerate([r, *r.extra_shots], 1):
+            if shot.image:
+                effect = shot.effect
+                lab = f"r{row['i']} s{k}"
+                tiles.append((lab, job / "images" / refs[shot.image.strip()]["name"], effect.region if effect else None))
     tw, th, cols = 216, 384, 6; nrows = max(1, -(-len(tiles) // cols))
     sheet = Image.new("RGB", (cols * tw, nrows * (th + 18)), "black"); d = ImageDraw.Draw(sheet)
-    for i, (lab, f) in enumerate(tiles):
-        im = Image.open(f).convert("RGB"); im.thumbnail((tw, th)); x0, y0 = (i % cols) * tw, (i // cols) * (th + 18)
+    for i, (lab, f, region) in enumerate(tiles):
+        im = Image.open(f).convert("RGB")
+        if region:
+            im = ImageOps.fit(im, (tw, th))
+            box = [round(v*(tw if j%2==0 else th)) for j,v in enumerate(region)]
+            ImageDraw.Draw(im).rectangle(box, outline=(226, 201, 142), width=2)
+            lab += " spotlight"
+        else:
+            im.thumbnail((tw, th))
+        x0, y0 = (i % cols) * tw, (i // cols) * (th + 18)
         sheet.paste(im, (x0 + (tw - im.width) // 2, y0 + (th - im.height) // 2)); d.text((x0 + 4, y0 + th + 3), lab, fill="white")
     b = io.BytesIO(); sheet.save(b, "JPEG", quality=78); return b.getvalue()
 
@@ -120,3 +134,4 @@ def search_commons(query: str, limit: int = 8) -> list[dict]:
                         page_url=ii.get("descriptionurl")))
         if len(out) >= limit: break
     return out
+

@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Literal
 
+from .effect_catalog import EditorialEffect, MENU
+
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -51,9 +53,15 @@ class Graphic(BaseModel):
     highlight: str | None = Field(default=None, min_length=1, max_length=90)
     attribution: str = Field(default="", max_length=140)
     animation: Animation | None = None
+    effect: EditorialEffect | None = None
 
     @model_validator(mode="after")
     def check_content(self):
+        if self.effect:
+            if self.animation or MENU[self.effect.name][0] != self.kind:
+                raise ValueError("choose one animation/effect appropriate to the graphic kind")
+            if self.effect.name == "timeline_steps" and len(self.effect.cues) != len(self.items) - 1:
+                raise ValueError("timeline_steps needs one cue per milestone after the first")
         if self.animation and self.kind != "comparison":
             raise ValueError("animation is only supported for comparison graphics")
         if self.kind == "source_highlight":
@@ -75,8 +83,8 @@ class Graphic(BaseModel):
         return self
 
 
-def compose(graphic: Graphic, font_path: Path) -> bytes:
-    """Create a full 9:16 PNG; all informative pixels stay above the captions."""
+def compose(graphic: Graphic, font_path: Path, geometry: dict | None = None) -> bytes:
+    """Create a full 9:16 PNG; optionally return cue geometry for the renderer."""
     im = Image.new("RGB", SIZE, BG)
     d = ImageDraw.Draw(im)
 
@@ -122,9 +130,10 @@ def compose(graphic: Graphic, font_path: Path) -> bytes:
     d.text((76, 96), names[graphic.kind], font=font(34, "SemiBold"), fill=GOLD, anchor="lt")
     d.rectangle((76, 155, 1004, 158), fill=GOLD)
     fit(graphic.heading, (76, 185, 928, 145), 60, 42, "SemiBold")
-    bottom = 1055 if graphic.attribution and graphic.kind != "source_highlight" else 1135
+    animated = bool(graphic.animation or graphic.effect)
+    bottom = 1190 if animated else 1055 if graphic.attribution and graphic.kind != "source_highlight" else 1135
 
-    if graphic.animation:
+    if graphic.kind == "comparison" and animated:
         for i, item in enumerate(graphic.items):
             x = 76 + 476 * i
             panel((x, 345, x + 452, 1190))
@@ -132,7 +141,7 @@ def compose(graphic: Graphic, font_path: Path) -> bytes:
             fit(item.label, (x + 32, 485, 388, 170), 60, 42, "SemiBold")
             d.line((x + 32, 668, x + 420, 668), fill=GOLD, width=3)
             fit(item.detail, (x + 32, 726, 388, 272), 44, 36)
-            if graphic.animation.emphasis:
+            if graphic.animation and graphic.animation.emphasis:
                 d.rounded_rectangle((x + 26, 1040, x + 426, 1150), radius=14, fill=GOLD)
                 fit(graphic.animation.emphasis, (x + 46, 1059, 360, 76), 36, 28, "SemiBold", BG)
     elif graphic.kind == "comparison":
@@ -146,6 +155,9 @@ def compose(graphic: Graphic, font_path: Path) -> bytes:
         gap = 14
         height = (bottom - 345 - gap * (len(graphic.items) - 1)) // len(graphic.items)
         d.line((108, 365, 108, bottom - 20), fill=GOLD, width=4)
+        if geometry is not None:
+            geometry["milestones"] = [[90, 345 + i*(height+gap), 1006, 345 + i*(height+gap) + height + gap - 1]
+                                      for i in range(1, len(graphic.items))]
         for i, item in enumerate(graphic.items):
             y = 345 + i * (height + gap)
             d.ellipse((98, y + 35, 118, y + 55), fill=GOLD)
@@ -179,18 +191,23 @@ def compose(graphic: Graphic, font_path: Path) -> bytes:
                     for i, tokens in enumerate(lines):
                         x = 112
                         for word, highlighted in tokens:
-                            d.text((x, 391 + i * step), word, font=f, fill=GOLD if highlighted else INK, anchor="lt")
+                            y = 391 + i * step
+                            d.text((x, y), word, font=f, fill=GOLD if highlighted and not animated else INK, anchor="lt")
+                            if geometry is not None:
+                                bounds = [round(v) for v in d.textbbox((x, y), word, font=f, anchor="lt")]
+                                geometry.setdefault("words", []).append([bounds, highlighted])
                             x += d.textlength(word + " ", font=f)
                     break
                 continue
             continue
         else:
             raise ValueError("source excerpt does not fit; shorten it")
-        d.line((112, 925, 968, 925), fill=DIM, width=2)
-        fit(graphic.attribution, (112, 955, 856, 140), 34, 28, "SemiBold", DIM)
+        if not animated:
+            d.line((112, 925, 968, 925), fill=DIM, width=2)
+            fit(graphic.attribution, (112, 955, 856, 140), 34, 28, "SemiBold", DIM)
 
-    if graphic.attribution and graphic.kind != "source_highlight":
-        if graphic.animation:
+    if graphic.attribution and (animated or graphic.kind != "source_highlight"):
+        if animated:
             fit(graphic.attribution, (76, 1540, 804, 120), 36, 32, "Regular", DIM)
         else:
             fit(graphic.attribution, (76, 1080, 928, 88), 30, 26, "Regular", DIM)
@@ -212,8 +229,6 @@ def materialize_package(package, font_path: Path):
         raise ValueError("documentary package exceeds row or shot limits")
     if package.style != "documentary":
         raise ValueError("graphic requires explicit package.style='documentary'")
-    if sum(s.graphic.animation is not None for s in graphics) > 2:
-        raise ValueError("use at most two animated comparison scenes per video")
     pkg = package.model_copy(deep=True)
     labels = {}
     for row in pkg.rows:
@@ -236,5 +251,7 @@ def materialize_package(package, font_path: Path):
                 if g.animation.emphasis_at:
                     labels[shot.image] += f"; shared highlight at: {g.animation.emphasis_at}"
                 labels[shot.image] += ")"
+            if g.effect:
+                labels[shot.image] += f" ({g.effect.name}: {' → '.join(g.effect.cues)})"
     return pkg, labels
 

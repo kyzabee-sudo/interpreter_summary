@@ -11,6 +11,7 @@ from starlette.concurrency import iterate_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from .config import Config
+from .effect_catalog import catalog as documentary_catalog
 from . import renderer as R
 from . import package as P
 from . import review as RV
@@ -83,6 +84,8 @@ def build_app(cfg: Config):
                       "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
                       "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
+                      "For documentary pacing, call list_documentary_effects and choose an effect only if it clarifies the story. "
+                      "For the archive spotlight, verify the source and the region in the staged portrait crop. "
                       "get_sample_package returns a ready 3-row test package. Tools take no file paths or shell input."),
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
@@ -99,6 +102,12 @@ def build_app(cfg: Config):
                     fixture_present=fx["present"], fixture=fx, render_busy=jobs.busy is not None,
                     download_link_ttl_seconds=cfg.download_ttl, elevenlabs_key_configured=cfg.elevenlabs_key_set,
                     tts_char_cap_per_job=jobs.max_chars, tts_chars_today=jobs.chars_today, tts_char_cap_per_day=jobs.max_day)
+
+    @mcp.tool(title="List documentary effects", annotations=ToolAnnotations(
+        readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    def list_documentary_effects() -> dict[str, Any]:
+        """Choose an editorial effect by purpose. Returns supported names and package inputs; does not stage or render."""
+        return documentary_catalog()
 
     @mcp.tool(title="Render Benson row one", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
     async def render_benson_row_one() -> dict[str, Any]:
@@ -188,6 +197,7 @@ def build_app(cfg: Config):
         v = await _stage(package, files); meta = v["meta"]
         info = dict(job_id=meta["job_id"], state="staged", title=meta["title"], rows=meta["rows"], words=meta["words"], voice_characters=meta["tts_chars"],
                     warnings=meta["warnings"], image_variety=meta["image_variety"],
+                    **({"editorial_effects": meta["editorial_effects"]} if meta.get("editorial_effects") else {}),
                     script_for_approval_markdown=S.handout_markdown(meta, v["rows"], v["refs"]),
                     next_step="Show script_for_approval_markdown (and the picture sheet) to the user and ask for approval. Only after they approve, call start_render with this job_id and script_approved=true.")
         sheet = await asyncio.to_thread(S.image_sheet, v["job"], v["rows"], v["refs"])
@@ -403,3 +413,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

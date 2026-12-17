@@ -98,3 +98,36 @@ For acceptance, preview a frame before, during and after the reveal at phone
 width, and use the same saved audio comparison. Don't run server transcription
 if the test requires zero ElevenLabs calls. Keep this opt-in and staging-only
 until classic regression and an ordinary workspace pilot are verified.
+
+## v0.3: choose the effect by editorial purpose
+
+The read-only `list_documentary_effects` MCP tool returns the supported menu and
+package shapes. The agent chooses during storyboard drafting; the renderer does
+not randomly pick transitions. Start with none or one; use two only for two
+different editorial jobs. No effect adds a shot or changes voice text.
+
+| Effect | Use it when |
+| --- | --- |
+| `comparison_reveal` | The second example completes a parallel (existing `graphic.animation`). |
+| `comparison_bridge` | Both sides are already visible and the narration names what they share. |
+| `perspective_shift` | The script turns from one side of a contrast or debate to the other. |
+| `timeline_steps` | The order of dates, places or steps is the point. The first stays visible; cue the rest individually. |
+| `quote_underline` | A few exact, verified words are the evidence. |
+| `quote_isolate` | The audience should see the full excerpt before attention narrows to the verified phrase. |
+| `archive_spotlight` | A real scan, manuscript or historical photo has a detail worth pointing out. |
+
+Use `graphic.effect = {"name":"quote_underline","cues":["these words"]}` on
+a `source_highlight` graphic with an exact `excerpt`, `highlight` and source.
+Use one cue for most effects; timelines need one cue per milestone after the first.
+Do not combine `graphic.effect` with the legacy `graphic.animation`.
+An image-only shot uses `effect = {"name":"archive_spotlight","cues":["the age of reason"],
+"region":[0.18,0.12,0.81,0.30]}`. Measure the region in the final static
+portrait crop, not the uncropped scan. The picture sheet draws the proposed
+region. Check the source, region and caption phrases before approving the render.
+The example coordinates are illustrative, not verified for any edition.
+
+Still previews show content and cues, not motion. The renderer resolves exact
+timing from saved word alignment when available. It rejects ambiguous/outside-shot
+cue phrases at staging and rejects a sequence that will not finish in its shot.
+When staging without audio timing, verify the video against spoken cues after the
+approved render. Effects remain opt-in, and the draft is not a production rollout.
