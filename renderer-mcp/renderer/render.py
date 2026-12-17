@@ -300,11 +300,12 @@ class Project:
                 s['documentary_times'] = (reveal, emphasis)
             effect = s['spec'].get('documentary_effect')
             if effect:
-                length = self._effects.DURATIONS[effect['name']]
                 row = R[s['spec']['row']]
                 times = [self.at(row, x) + self.c['lead_in'] for x in effect['cues']]
-                if (not times or times[0] < s['start'] - 1e-6 or times[-1] + length > s['end'] or
-                        any(b-a < length for a,b in zip(times,times[1:]))):
+                lengths = self._effects.effect_lengths(effect['name'], effect['geometry'], len(times))
+                if (not times or len(lengths) != len(times) or times[0] < s['start'] - 1e-6 or
+                        times[-1] + lengths[-1] > s['end'] or
+                        any(b-a < length for a,b,length in zip(times,times[1:],lengths))):
                     raise SystemExit(f"{s['label']}: documentary effect cues leave too little time to finish")
                 s['effect_times'] = times
         self.scenes = sc
@@ -469,7 +470,7 @@ class Project:
                 effect = s['spec']['documentary_effect']
                 key = ('effect', k)
                 if key not in cache:
-                    if effect['name'] == 'archive_spotlight':
+                    if effect.get('image_source', effect['name'] == 'archive_spotlight'):
                         cache[key] = self.frame(s, self.make_source(s['src']), 0)
                     else:
                         cache[key] = Image.open(self.img(s['src']['image'])).convert('RGB').resize((W, H))

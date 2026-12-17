@@ -81,8 +81,13 @@ def handout_markdown(meta: dict, rows: list[dict], refs: dict) -> str:
                         label += f" — {graphic.excerpt} (highlight: {graphic.highlight})"
                     if graphic.attribution:
                         label += f" — Source: {graphic.attribution}"
-            effect = ([r] + list(r.extra_shots))[k - 1].effect
-            if effect:
+            shot = ([r] + list(r.extra_shots))[k - 1]
+            effect = shot.effect or (shot.graphic.effect if shot.graphic else None)
+            if effect and effect.name == "custom_recipe":
+                beats = "; ".join(f"{j}. {step.action} on “{cue}” ({step.duration:g}s)" for j,(cue,step) in
+                                  enumerate(zip(effect.cues,effect.steps,strict=True),1))
+                label += f" — Custom: {effect.purpose}. {beats}. Numbered regions shown in picture sheet."
+            elif shot.effect:
                 label += f" — {effect.name} on “{effect.cues[0]}”; boxed region shown in picture sheet"
             shots.append(f"{k}. {label}" + (f" (from “{at}”)" if at else ""))
         lines.append(f"| {row['i']} | {esc(row['narration'])} | {esc(row['caption'] if row['caption'] != row['narration'] else '')} | {esc('; '.join(shots))} |")
@@ -97,18 +102,29 @@ def image_sheet(job, rows: list[dict], refs: dict) -> bytes:
         r = row["row"]
         for k, shot in enumerate([r, *r.extra_shots], 1):
             if shot.image:
-                effect = shot.effect
+                effect = shot.effect or (shot.graphic.effect if shot.graphic else None)
                 lab = f"r{row['i']} s{k}"
-                tiles.append((lab, job / "images" / refs[shot.image.strip()]["name"], effect.region if effect else None))
+                marks = []
+                if effect and effect.region:
+                    marks = [("",effect.region)]
+                elif effect and effect.steps:
+                    marks = [(str(i),box) for i,step in enumerate(effect.steps,1) for box in step.regions]
+                tiles.append((lab, job / "images" / refs[shot.image.strip()]["name"], marks))
     tw, th, cols = 216, 384, 6; nrows = max(1, -(-len(tiles) // cols))
     sheet = Image.new("RGB", (cols * tw, nrows * (th + 18)), "black"); d = ImageDraw.Draw(sheet)
-    for i, (lab, f, region) in enumerate(tiles):
+    for i, (lab, f, marks) in enumerate(tiles):
         im = Image.open(f).convert("RGB")
-        if region:
+        if marks:
             im = ImageOps.fit(im, (tw, th))
-            box = [round(v*(tw if j%2==0 else th)) for j,v in enumerate(region)]
-            ImageDraw.Draw(im).rectangle(box, outline=(226, 201, 142), width=2)
-            lab += " spotlight"
+            d_mark = ImageDraw.Draw(im)
+            for number, region in marks:
+                box = [round(v*(tw if j%2==0 else th)) for j,v in enumerate(region)]
+                d_mark.rectangle(box, outline=(226, 201, 142), width=2)
+                if number:
+                    x,y=box[:2]
+                    d_mark.rectangle((x,y,x+12,y+13),fill=(12,39,44))
+                    d_mark.text((x+2,y),number,fill=(226,201,142))
+            lab += " custom" if marks[0][0] else " spotlight"
         else:
             im.thumbnail((tw, th))
         x0, y0 = (i % cols) * tw, (i // cols) * (th + 18)

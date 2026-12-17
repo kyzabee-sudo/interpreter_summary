@@ -17,8 +17,68 @@ def ease(elapsed, length):
     return p*p*(3-2*p)
 
 
+def _pixels(box, size):
+    return [round(v * size[i % 2]) for i,v in enumerate(box)]
+
+
+def _connector(a, b):
+    # Join only the gap between the regions, not their text or images.
+    if a[0] > b[0]:
+        a,b=b,a
+    xgap=b[0]-a[2]
+    if a[1] <= b[1]:
+        top,bottom=a,b
+    else:
+        top,bottom=b,a
+    ygap=bottom[1]-top[3]
+    if xgap >= ygap:
+        return (a[2],(a[1]+a[3])//2), (b[0],(b[1]+b[3])//2)
+    return ((top[0]+top[2])//2,top[3]), ((bottom[0]+bottom[2])//2,bottom[1])
+
+
+def custom_frame(base, now, times, steps):
+    """Apply a bounded list of approved painting operations, never generated code."""
+    out = base.copy()
+    instructions = [(step, [_pixels(b,base.size) for b in step["regions"]],
+                     ease(now-at,step["duration"])) for step,at in zip(steps,times,strict=True)]
+    # Reveals decide which portions of the still can be seen; overlays are painted afterward.
+    for step,boxes,p in instructions:
+        if step["action"] == "reveal" and p < 1:
+            for x0,y0,x1,y1 in boxes:
+                edge=round(x0+(x1-x0)*p)
+                rem=out.crop((edge,y0,x1,y1))
+                if rem.width:
+                    # Suppress the unrevealed area, but keep enough context to identify a real source.
+                    out.paste(Image.blend(rem,Image.new("RGB",rem.size,BG),.9),(edge,y0))
+    d = ImageDraw.Draw(out)
+    for step,boxes,p in instructions:
+        if p <= 0 or step["action"] == "reveal":
+            continue
+        if step["action"] == "connect":
+            a,b=_connector(*boxes)
+            end=[round(x+(y-x)*p) for x,y in zip(a,b)]
+            d.line((*a,*end),fill=GOLD,width=5)
+            if p == 1:
+                d.ellipse((b[0]-5,b[1]-5,b[0]+5,b[1]+5),fill=GOLD)
+        else:
+            for x0,y0,x1,y1 in boxes:
+                if step["action"] == "underline":
+                    d.line((x0,y1,round(x0+(x1-x0)*p),y1),fill=GOLD,width=5)
+                elif step["action"] == "outline":
+                    color=tuple(round(old+(gold-old)*p) for old,gold in zip(out.getpixel((x0,y0)),GOLD))
+                    d.rectangle((x0,y0,x1,y1),outline=color,width=4)
+    return out
+
+
+def effect_lengths(name, geometry, count):
+    return ([step["duration"] for step in geometry["steps"]] if name == "custom_recipe"
+            else [DURATIONS[name]]*count)
+
+
 def paint(base, name, now, times, geometry):
     """Compose on the 1080x1920 final portrait crop using approved caption times."""
+    if name == "custom_recipe":
+        return custom_frame(base, now, times, geometry["steps"])
     amount = ease(now-times[0], DURATIONS[name])
     if not amount and name not in ("timeline_steps", "perspective_shift"):
         return base

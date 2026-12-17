@@ -42,8 +42,8 @@ def graphic(name):
 
 class EditorialEffects(unittest.TestCase):
     def test_catalog_and_frame_behavior(self):
-        self.assertEqual(len(catalog()["effects"]),7)
-        self.assertEqual({e["name"] for e in catalog()["effects"]}, set(motion.DURATIONS)|{"comparison_reveal"})
+        self.assertEqual(len(catalog()["effects"]),8)
+        self.assertEqual({e["name"] for e in catalog()["effects"]}, set(motion.DURATIONS)|{"comparison_reveal","custom_recipe"})
         for name in motion.DURATIONS:
             with self.subTest(name=name):
                 if name=="archive_spotlight":

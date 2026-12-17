@@ -131,3 +131,34 @@ timing from saved word alignment when available. It rejects ambiguous/outside-sh
 cue phrases at staging and rejects a sequence that will not finish in its shot.
 When staging without audio timing, verify the video against spoken cues after the
 approved render. Effects remain opt-in, and the draft is not a production rollout.
+
+## v0.4: custom recipe fallback
+
+Prefer an existing effect if one fits. If a visual idea doesn't fit any preset,
+the agent can stage one `custom_recipe` per video (it still counts toward the
+two-scene cap). This is a per-shot recipe, not executable code or a new global
+preset. On an editorial graphic use `graphic.effect`; on an approved static
+image put `effect` on the shot. For example, cue an underline below each of two
+verified parallel phrases, then cue a connector between them:
+
+```json
+{
+  "name": "custom_recipe",
+  "purpose": "Match the same term within two verified passages; no preset shows both.",
+  "cues": ["ask for strength", "echoes isaiah"],
+  "steps": [
+    {"action":"underline","regions":[[0.19,0.26,0.49,0.31],[0.22,0.44,0.52,0.50]],"duration":0.45},
+    {"action":"connect","regions":[[0.19,0.26,0.49,0.31],[0.22,0.44,0.52,0.50]],"duration":0.55}
+  ]
+}
+```
+
+Coordinates above are illustrative only. Each step is a reveal, outline,
+underline, or connector with one or two checked regions inside the content
+area (connectors require two non-overlapping boxes and a visible gap). Each
+step has its own unique approved caption phrase and lasts 0.25–1 second. The
+stage handout lists purpose, moves and cues; the contact sheet shows numbered
+regions on the final crop. The normal script/picture approval still applies.
+Choose no motion when it would distract. When an effect cannot be expressed
+with these primitives, describe the idea to the editor rather than asking the
+renderer to run code or silently invent a different effect.

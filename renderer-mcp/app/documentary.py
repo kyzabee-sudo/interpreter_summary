@@ -58,7 +58,7 @@ class Graphic(BaseModel):
     @model_validator(mode="after")
     def check_content(self):
         if self.effect:
-            if self.animation or MENU[self.effect.name][0] != self.kind:
+            if self.animation or (self.effect.name != "custom_recipe" and MENU[self.effect.name][0] != self.kind):
                 raise ValueError("choose one animation/effect appropriate to the graphic kind")
             if self.effect.name == "timeline_steps" and len(self.effect.cues) != len(self.items) - 1:
                 raise ValueError("timeline_steps needs one cue per milestone after the first")
