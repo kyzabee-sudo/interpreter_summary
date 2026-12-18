@@ -1,7 +1,7 @@
 """Helpers for the staged workflow: Video Script -> package skeleton, the hand-over table, image search."""
 import io, re
 import httpx
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 from . import review as RV
 from .credits import OWN_CREDIT, is_own_article_material, normalize_credit
 
@@ -70,7 +70,25 @@ def handout_markdown(meta: dict, rows: list[dict], refs: dict) -> str:
         r = row["row"]; shots = []
         for k, (at, what) in enumerate([(None, r.quote or r.image)] + [(s.at, s.quote or s.image) for s in r.extra_shots], 1):
             if hasattr(what, "text"): label = f"quote card: “{what.text[:50]}…”"
-            else: label = f"{refs[what.strip()]['name']} ← {what.strip()[:70]}"
+            else:
+                info = refs[what.strip()]
+                label = info.get("graphic_label") or f"{info['name']} ← {what.strip()[:70]}"
+                graphic = ([r] + list(r.extra_shots))[k - 1].graphic
+                if graphic is not None:
+                    if graphic.items:
+                        label += " — " + "; ".join(f"{item.label}: {item.detail}" for item in graphic.items)
+                    else:
+                        label += f" — {graphic.excerpt} (highlight: {graphic.highlight})"
+                    if graphic.attribution:
+                        label += f" — Source: {graphic.attribution}"
+            shot = ([r] + list(r.extra_shots))[k - 1]
+            effect = shot.effect or (shot.graphic.effect if shot.graphic else None)
+            if effect and effect.name == "custom_recipe":
+                beats = "; ".join(f"{j}. {step.action} on “{cue}” ({step.duration:g}s)" for j,(cue,step) in
+                                  enumerate(zip(effect.cues,effect.steps,strict=True),1))
+                label += f" — Custom: {effect.purpose}. {beats}. Numbered regions shown in picture sheet."
+            elif shot.effect:
+                label += f" — {effect.name} on “{effect.cues[0]}”; boxed region shown in picture sheet"
             shots.append(f"{k}. {label}" + (f" (from “{at}”)" if at else ""))
         lines.append(f"| {row['i']} | {esc(row['narration'])} | {esc(row['caption'] if row['caption'] != row['narration'] else '')} | {esc('; '.join(shots))} |")
     if meta.get("warnings"): lines += ["", "Warnings: " + "; ".join(meta["warnings"])]
@@ -82,12 +100,34 @@ def image_sheet(job, rows: list[dict], refs: dict) -> bytes:
     tiles = []
     for row in rows:
         r = row["row"]
-        for k, what in enumerate([r.image] + [s.image for s in r.extra_shots], 1):
-            if what: tiles.append((f"r{row['i']} s{k}", job / "images" / refs[what.strip()]["name"]))
+        for k, shot in enumerate([r, *r.extra_shots], 1):
+            if shot.image:
+                effect = shot.effect or (shot.graphic.effect if shot.graphic else None)
+                lab = f"r{row['i']} s{k}"
+                marks = []
+                if effect and effect.region:
+                    marks = [("",effect.region)]
+                elif effect and effect.steps:
+                    marks = [(str(i),box) for i,step in enumerate(effect.steps,1) for box in step.regions]
+                tiles.append((lab, job / "images" / refs[shot.image.strip()]["name"], marks))
     tw, th, cols = 216, 384, 6; nrows = max(1, -(-len(tiles) // cols))
     sheet = Image.new("RGB", (cols * tw, nrows * (th + 18)), "black"); d = ImageDraw.Draw(sheet)
-    for i, (lab, f) in enumerate(tiles):
-        im = Image.open(f).convert("RGB"); im.thumbnail((tw, th)); x0, y0 = (i % cols) * tw, (i // cols) * (th + 18)
+    for i, (lab, f, marks) in enumerate(tiles):
+        im = Image.open(f).convert("RGB")
+        if marks:
+            im = ImageOps.fit(im, (tw, th))
+            d_mark = ImageDraw.Draw(im)
+            for number, region in marks:
+                box = [round(v*(tw if j%2==0 else th)) for j,v in enumerate(region)]
+                d_mark.rectangle(box, outline=(226, 201, 142), width=2)
+                if number:
+                    x,y=box[:2]
+                    d_mark.rectangle((x,y,x+12,y+13),fill=(12,39,44))
+                    d_mark.text((x+2,y),number,fill=(226,201,142))
+            lab += " custom" if marks[0][0] else " spotlight"
+        else:
+            im.thumbnail((tw, th))
+        x0, y0 = (i % cols) * tw, (i // cols) * (th + 18)
         sheet.paste(im, (x0 + (tw - im.width) // 2, y0 + (th - im.height) // 2)); d.text((x0 + 4, y0 + th + 3), lab, fill="white")
     b = io.BytesIO(); sheet.save(b, "JPEG", quality=78); return b.getvalue()
 
@@ -110,3 +150,4 @@ def search_commons(query: str, limit: int = 8) -> list[dict]:
                         page_url=ii.get("descriptionurl")))
         if len(out) >= limit: break
     return out
+
