@@ -99,6 +99,31 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PRIVATE", str(err.exception))
         self.assertEqual(len(paths), 1)
 
+    async def test_provider_diagnostics_only_include_known_codes(self):
+        responses = [
+            ({"error": {"status": "INVALID_ARGUMENT", "message": "PRIVATE-MANUSCRIPT",
+                         "details": [
+                             {"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                              "domain": "untrusted.example", "reason": "BILLING_DISABLED"},
+                             {"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                              "domain": "googleapis.com", "reason": "API_KEY_INVALID",
+                              "metadata": {"key": "PRIVATE-KEY"}},
+                         ]}}, " (INVALID_ARGUMENT, API_KEY_INVALID)"),
+            ({"error": {"status": ["PRIVATE"], "details": [
+                {"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                 "domain": "googleapis.com", "reason": "PRIVATE_REASON"},
+            ]}}, ""),
+        ]
+        for body, codes in responses:
+            requests = []
+            def handler(request):
+                requests.append(request)
+                return httpx.Response(400, json=body)
+            with self.subTest(codes=codes), self.assertRaises(D.DraftError) as err:
+                await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(handler))
+            self.assertEqual(str(err.exception), f"Gemini returned HTTP 400{codes}; no fallback or automatic retry was used.")
+            self.assertEqual(len(requests), 1)
+
     async def test_incomplete_refused_or_unidentified_result_fails_closed(self):
         for failure in ("MAX_TOKENS", "SAFETY", "OTHER"):
             incomplete = response()

@@ -55,6 +55,8 @@ resources. Do not infer zero retention: review the Foundation's Google
 project data controls and the [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 before sending private manuscripts. The renderer does not log source text,
 draft content, voice samples, secrets, or provider error bodies in this flow.
+For provider HTTP errors the tool can return only the HTTP status and a known
+Google status or reason code, never the provider message or metadata.
 
 Run `python -m unittest discover -s tests -p 'test_drafting.py'` for transport
 and MCP tests with synthetic inputs. No secret or real provider call is needed.

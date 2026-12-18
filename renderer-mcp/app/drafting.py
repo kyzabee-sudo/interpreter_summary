@@ -225,6 +225,40 @@ def _approval_markdown(draft, spec, model):
     return "\n".join(lines)
 
 
+# Never copy provider message, metadata, names, or payload fragments.
+_GOOGLE_ERROR_STATUSES = frozenset({
+    "INVALID_ARGUMENT", "FAILED_PRECONDITION", "UNAUTHENTICATED",
+    "PERMISSION_DENIED", "NOT_FOUND", "RESOURCE_EXHAUSTED", "UNAVAILABLE",
+})
+_GOOGLE_ERROR_REASONS = frozenset({
+    "API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED",
+    "API_KEY_IP_ADDRESS_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED",
+    "SERVICE_DISABLED", "BILLING_DISABLED", "CONSUMER_INVALID",
+    "RATE_LIMIT_EXCEEDED",
+})
+
+
+def _safe_google_error(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    status = error.get("status")
+    codes = [status] if isinstance(status, str) and status in _GOOGLE_ERROR_STATUSES else []
+    details = error.get("details")
+    for detail in details if isinstance(details, list) else ():
+        if not isinstance(detail, dict) or detail.get("@type") != "type.googleapis.com/google.rpc.ErrorInfo":
+            continue
+        reason = detail.get("reason")
+        if detail.get("domain") == "googleapis.com" and isinstance(reason, str) and reason in _GOOGLE_ERROR_REASONS:
+            codes.append(reason)
+            break
+    return f" ({', '.join(codes)})" if codes else ""
+
+
 async def generate(spec: DraftInput, cfg: DraftConfig, *, transport=None):
     if not spec.source_approved:
         raise DraftError("Ask the user to approve sending the article text and optional voice sample to the Google Gemini API for this draft.")
@@ -238,7 +272,7 @@ async def generate(spec: DraftInput, cfg: DraftConfig, *, transport=None):
     except httpx.RequestError:
         raise DraftError("Could not complete the Gemini request; no automatic retry was made.") from None
     if response.status_code != 200:
-        raise DraftError(f"Gemini returned HTTP {response.status_code}; no fallback or automatic retry was used.")
+        raise DraftError(f"Gemini returned HTTP {response.status_code}{_safe_google_error(response)}; no fallback or automatic retry was used.")
     try:
         body = response.json()
     except ValueError:
