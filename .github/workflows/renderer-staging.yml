@@ -1,0 +1,99 @@
+name: Deploy isolated renderer staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      renderer_sha:
+        description: "Full reviewed interpreter_summary commit SHA"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: renderer-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Require an exact revision
+        env:
+          TARGET_SHA: ${{ inputs.renderer_sha }}
+        run: '[[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.renderer_sha }}
+          persist-credentials: false
+      - name: Build without Google credentials
+        env:
+          TARGET_SHA: ${{ inputs.renderer_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          docker build --label "org.opencontainers.image.revision=$TARGET_SHA" -t interpreter-renderer-build:ci renderer-mcp
+          docker save interpreter-renderer-build:ci | gzip > "$RUNNER_TEMP/renderer-image.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: renderer-image
+          path: ${{ runner.temp }}/renderer-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: renderer-staging
+    permissions:
+      id-token: write
+    env:
+      PROJECT: ${{ vars.RENDERER_STAGING_PROJECT }}
+      PROD_PROJECT: ${{ vars.RENDERER_PRODUCTION_PROJECT }}
+      REGION: ${{ vars.RENDERER_STAGING_REGION }}
+      TARGET_SHA: ${{ inputs.renderer_sha }}
+      SERVICE: renderer-mcp-stage
+      REPOSITORY: renderer-staging
+    steps:
+      - name: Enforce isolated target
+        run: |
+          set -euo pipefail
+          [[ "$PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]
+          [[ "$PROD_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]
+          [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$PROJECT" != "$PROD_PROJECT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: renderer-image
+          path: ${{ runner.temp }}/renderer-image
+      - name: Check the built image
+        run: |
+          set -euo pipefail
+          docker load --input "$RUNNER_TEMP/renderer-image/renderer-image.tar.gz"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' interpreter-renderer-build:ci)" = "$TARGET_SHA"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          project_id: ${{ vars.RENDERER_STAGING_PROJECT }}
+          workload_identity_provider: ${{ vars.RENDERER_STAGING_WIF_PROVIDER }}
+          service_account: ${{ vars.RENDERER_STAGING_DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Update only the existing staging service
+        run: |
+          set -euo pipefail
+          gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(metadata.name)' | grep -Fx "$SERVICE"
+          HOST="$REGION-docker.pkg.dev"
+          IMAGE="$HOST/$PROJECT/$REPOSITORY/renderer"
+          IMAGE_TAG="$IMAGE:$TARGET_SHA"
+          gcloud auth configure-docker "$HOST" --quiet
+          docker tag interpreter-renderer-build:ci "$IMAGE_TAG"
+          docker push "$IMAGE_TAG"
+          DIGEST="$(gcloud artifacts docker images describe "$IMAGE_TAG" --project "$PROJECT" --format='value(image_summary.digest)')"
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gcloud run services update "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$IMAGE@$DIGEST" --quiet
+          gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='yaml(status.latestReadyRevisionName,status.url,status.traffic)'
