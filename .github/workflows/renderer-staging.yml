@@ -1,4 +1,5 @@
 name: Deploy isolated renderer staging
+run-name: 'Renderer staging: ${{ inputs.renderer_sha }}'
 
 on:
   workflow_dispatch:
@@ -30,12 +31,20 @@ jobs:
         with:
           ref: ${{ inputs.renderer_sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Build without Google credentials
         env:
           TARGET_SHA: ${{ inputs.renderer_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          if ! git merge-base --is-ancestor "$TARGET_SHA" refs/remotes/origin/main &&
+             ! { git show-ref --verify --quiet refs/remotes/origin/renderer-staging-approved &&
+                 git merge-base --is-ancestor "$TARGET_SHA" refs/remotes/origin/renderer-staging-approved; }; then
+            echo "Commit is not reachable from main or renderer-staging-approved." >&2
+            exit 1
+          fi
+          printf '### Reviewed renderer revision\n\n`%s`\n' "$TARGET_SHA" >> "$GITHUB_STEP_SUMMARY"
           docker build --label "org.opencontainers.image.revision=$TARGET_SHA" -t interpreter-renderer-build:ci renderer-mcp
           docker save interpreter-renderer-build:ci | gzip > "$RUNNER_TEMP/renderer-image.tar.gz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -95,5 +104,6 @@ jobs:
           docker push "$IMAGE_TAG"
           DIGEST="$(gcloud artifacts docker images describe "$IMAGE_TAG" --project "$PROJECT" --format='value(image_summary.digest)')"
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '### Staging image digest\n\n`%s`\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
           gcloud run services update "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$IMAGE@$DIGEST" --quiet
           gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='yaml(status.latestReadyRevisionName,status.url,status.traffic)'
