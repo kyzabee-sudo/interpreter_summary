@@ -23,7 +23,8 @@ are unchanged.
 actual access with one approved synthetic smoke test before sending real
 article text. The tool records the requested model and Google's reported model
 version, prompt version, and numeric usage (visible output and thinking tokens
-separate when provided). An incomplete, blocked, or unexpected-model response
+separate when provided). The cap includes thinking; capped responses report
+only numeric usage and a matching model version when available, never partial text. An incomplete, blocked, or unexpected-model response
 fails closed. No retries, redirects, continuation requests or model fallback.
 
 ## Workspace agent instructions
@@ -48,7 +49,7 @@ fails closed. No retries, redirects, continuation requests or model fallback.
 
 The tool uses the native
 [GenerateContent endpoint](https://ai.google.dev/api/generate-content)
-with structured JSON, at most 100,000 article characters and a 6,000-token
+with structured JSON, at most 100,000 article characters and a 12,000-token
 generation limit. It supplies no tools and no file or cached-content
 resources. Do not infer zero retention: review the Foundation's Google
 project data controls and the [Gemini API terms](https://ai.google.dev/gemini-api/terms)

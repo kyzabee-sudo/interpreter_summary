@@ -14,7 +14,7 @@ DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_EFFORT = "high"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 MAX_SOURCE_CHARS = 100_000
-MAX_OUTPUT_TOKENS = 6_000
+MAX_OUTPUT_TOKENS = 12_000
 EFFORTS = {"low", "medium", "high", "xhigh"}
 PROMPT_VERSION = "interpreter-script-neon-v1"
 LOG = logging.getLogger("renderer-mcp.drafting")
@@ -43,7 +43,8 @@ class DraftConfig:
 
     def public_status(self):
         return {"status": self.readiness(), "provider": "google_gemini", "configured_model": self.model if self._valid_model() else None,
-                "reasoning_effort": self.reasoning_effort if self.reasoning_effort in EFFORTS else None}
+                "reasoning_effort": self.reasoning_effort if self.reasoning_effort in EFFORTS else None,
+                "max_output_tokens": MAX_OUTPUT_TOKENS}
 
     def readiness(self):
         if not self.enabled:
@@ -147,6 +148,22 @@ def _normalized(s):
     return " ".join(s.replace("’", "'").replace("–", "-").replace("—", "-").casefold().split())
 
 
+def _usage(body):
+    reported = body.get("usageMetadata")
+    fields = {"promptTokenCount": "input_tokens", "candidatesTokenCount": "output_tokens",
+              "thoughtsTokenCount": "thinking_tokens", "totalTokenCount": "total_tokens"}
+    return {name: reported[k] for k, name in fields.items()
+            if isinstance(reported, dict) and type(reported.get(k)) is int and reported[k] >= 0}
+
+
+def _match_model(model, cfg):
+    return isinstance(model, str) and model != cfg.api_key and (
+        model == cfg.model or bool(re.fullmatch(
+            re.escape(cfg.model) + r"-(?:[0-9]{3}|[0-9]{4}-[0-9]{2}-[0-9]{2})", model
+        ))
+    )
+
+
 def _review_response(body, spec, cfg):
     if not isinstance(body, dict):
         raise DraftError("Gemini did not return a valid response.")
@@ -158,13 +175,18 @@ def _review_response(body, spec, cfg):
         raise DraftError("Gemini did not return one complete draft; no automatic retry was made.")
     candidate = candidates[0]
     if candidate.get("finishReason") == "MAX_TOKENS":
-        raise DraftError("Gemini reached the draft token limit; no automatic retry was made.")
+        model = body.get("modelVersion")
+        diagnostics = {"max_output_tokens": MAX_OUTPUT_TOKENS, "usage": _usage(body)}
+        if _match_model(model, cfg):
+            diagnostics["used_model"] = model
+        raise DraftError("Gemini reached the draft token limit; no automatic retry was made. "
+                         + json.dumps(diagnostics, sort_keys=True))
     if candidate.get("finishReason") != "STOP":
         raise DraftError("Gemini did not complete the draft; no automatic retry was made.")
     model = body.get("modelVersion")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", model) or model == cfg.api_key:
         raise DraftError("Gemini did not identify the model; no unverified draft was returned.")
-    if model != cfg.model and not re.fullmatch(re.escape(cfg.model) + r"-(?:[0-9]{3}|[0-9]{4}-[0-9]{2}-[0-9]{2})", model):
+    if not _match_model(model, cfg):
         raise DraftError("Gemini reported a different model; no substitute draft was returned.")
     content = candidate.get("content")
     parts = content.get("parts") if isinstance(content, dict) else None
@@ -222,11 +244,7 @@ async def generate(spec: DraftInput, cfg: DraftConfig, *, transport=None):
     except ValueError:
         raise DraftError("Gemini did not return a valid response.") from None
     model, draft, warnings = _review_response(body, spec, cfg)
-    reported = body.get("usageMetadata")
-    fields = {"promptTokenCount": "input_tokens", "candidatesTokenCount": "output_tokens",
-              "thoughtsTokenCount": "thinking_tokens", "totalTokenCount": "total_tokens"}
-    usage = {name: reported[k] for k, name in fields.items()
-             if isinstance(reported, dict) and type(reported.get(k)) is int and reported[k] >= 0}
+    usage = _usage(body)
     out = {
         "status": "draft_only" if draft.status == "draft" else "insufficient_source",
         "provider": "google_gemini", "requested_model": cfg.model, "used_model": model, "reasoning_effort": cfg.reasoning_effort,

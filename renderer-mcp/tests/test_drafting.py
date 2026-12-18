@@ -64,7 +64,7 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tools", p)
         config = p["generationConfig"]
         self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "HIGH"})
-        self.assertEqual(config["maxOutputTokens"], 6000)
+        self.assertEqual(config["maxOutputTokens"], 12000)
         self.assertEqual(config["responseMimeType"], "application/json")
         self.assertEqual(config["responseJsonSchema"], D.SCHEMA)
         instruction = p["systemInstruction"]["parts"][0]["text"]
@@ -135,6 +135,21 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(D.DraftError, "token limit"):
             await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(continuation))
         self.assertEqual(len(hits), 2)
+
+    async def test_capped_diagnostics_are_allowlisted(self):
+        x = response()
+        x["candidates"][0]["finishReason"] = "MAX_TOKENS"
+        x["candidates"][0]["content"] = {"parts": [{"text": "DO NOT RETURN PARTIAL TEXT"}]}
+        x["usageMetadata"]["candidatesTokenCount"] = "PROVIDER CONTENT"
+        x["usageMetadata"]["thoughtsTokenCount"] = 11881
+        with self.assertRaisesRegex(D.DraftError, "token limit") as caught:
+            await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG,
+                             transport=httpx.MockTransport(lambda _: httpx.Response(200, json=x)))
+        err = str(caught.exception)
+        for value in ("11881", "gemini-4-neon", "12000"):
+            self.assertIn(value, err)
+        for value in ("DO NOT RETURN", "PROVIDER CONTENT", '"output_tokens"'):
+            self.assertNotIn(value, err)
 
     async def test_unknown_citation_is_rejected(self):
         rows = model_rows()
