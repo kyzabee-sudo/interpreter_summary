@@ -17,6 +17,7 @@ MAX_SOURCE_CHARS = 100_000
 MAX_OUTPUT_TOKENS = 12_000
 EFFORTS = {"low", "medium", "high", "xhigh"}
 PROMPT_VERSION = "interpreter-script-neon-v1"
+DRAFT_DIAGNOSTICS_VERSION = 2
 LOG = logging.getLogger("renderer-mcp.drafting")
 
 
@@ -44,7 +45,7 @@ class DraftConfig:
     def public_status(self):
         return {"status": self.readiness(), "provider": "google_gemini", "configured_model": self.model if self._valid_model() else None,
                 "reasoning_effort": self.reasoning_effort if self.reasoning_effort in EFFORTS else None,
-                "max_output_tokens": MAX_OUTPUT_TOKENS}
+                "max_output_tokens": MAX_OUTPUT_TOKENS, "diagnostics_version": DRAFT_DIAGNOSTICS_VERSION}
 
     def readiness(self):
         if not self.enabled:
@@ -106,9 +107,9 @@ _STR = {"type": "string"}
 SCHEMA = _object({
     "status": {"type": "string", "enum": ["draft", "insufficient_source"]},
     "throughline": _STR,
-    "rows": {"type": "array", "items": _object({
-        "narration": _STR, "image_cue": _STR, "source_pages": {"type": "array", "items": {"type": "integer"}}})},
-    "editor_checks": {"type": "array", "items": _STR},
+    "rows": {"type": "array", "maxItems": 10, "items": _object({
+        "narration": _STR, "image_cue": _STR, "source_pages": {"type": "array", "maxItems": 6, "items": {"type": "integer"}}})},
+    "editor_checks": {"type": "array", "maxItems": 8, "items": _STR},
 })
 
 INSTRUCTIONS = """Read the supplied article text and write a private draft narration script for a 90–120 second Interpreting Interpreter video.
@@ -164,15 +165,53 @@ def _match_model(model, cfg):
     )
 
 
+# Return only known field labels and fixed categories, never provider text.
+_FIELDS = {"status", "throughline", "rows", "editor_checks"}
+_ROW_FIELDS = {"narration", "image_cue", "source_pages"}
+_CATEGORIES = {
+    "json_invalid": "malformed_json", "missing": "missing_field",
+    "extra_forbidden": "unexpected_field", "string_too_short": "length_limit",
+    "string_too_long": "length_limit", "too_short": "length_limit",
+    "too_long": "length_limit", "string_type": "wrong_type",
+    "list_type": "wrong_type", "int_type": "wrong_type", "model_type": "wrong_type",
+}
+
+
+def _issues(error):
+    issues = []
+    for entry in error.errors(include_input=False, include_context=False, include_url=False):
+        kind = entry["type"]
+        loc = entry["loc"][:-1] if kind == "extra_forbidden" else entry["loc"]
+        field = loc[0] if loc and loc[0] in _FIELDS else "draft"
+        if field == "rows" and len(loc) > 2 and loc[2] in _ROW_FIELDS:
+            field += "." + loc[2]
+        issue = {"field": field, "category": _CATEGORIES.get(kind, "invalid_value")}
+        if issue not in issues:
+            issues.append(issue)
+        if len(issues) == 8:
+            break
+    return issues
+
+
+def _rejected(message, category, body, cfg, issues=None):
+    diagnostics = {"category": category, "usage": _usage(body)}
+    model = body.get("modelVersion")
+    if _match_model(model, cfg):
+        diagnostics["used_model"] = model
+    if issues:
+        diagnostics["issues"] = issues
+    return DraftError(message + " " + json.dumps(diagnostics, sort_keys=True))
+
+
 def _review_response(body, spec, cfg):
     if not isinstance(body, dict):
         raise DraftError("Gemini did not return a valid response.")
     feedback = body.get("promptFeedback")
     if isinstance(feedback, dict) and feedback.get("blockReason"):
-        raise DraftError("Gemini blocked the drafting request; no fallback model was used.")
+        raise _rejected("Gemini blocked the drafting request; no fallback model was used.", "provider_block", body, cfg)
     candidates = body.get("candidates")
     if not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict):
-        raise DraftError("Gemini did not return one complete draft; no automatic retry was made.")
+        raise _rejected("Gemini did not return one complete draft; no automatic retry was made.", "candidate_count", body, cfg)
     candidate = candidates[0]
     if candidate.get("finishReason") == "MAX_TOKENS":
         model = body.get("modelVersion")
@@ -182,29 +221,30 @@ def _review_response(body, spec, cfg):
         raise DraftError("Gemini reached the draft token limit; no automatic retry was made. "
                          + json.dumps(diagnostics, sort_keys=True))
     if candidate.get("finishReason") != "STOP":
-        raise DraftError("Gemini did not complete the draft; no automatic retry was made.")
+        raise _rejected("Gemini did not complete the draft; no automatic retry was made.", "incomplete_candidate", body, cfg)
     model = body.get("modelVersion")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", model) or model == cfg.api_key:
-        raise DraftError("Gemini did not identify the model; no unverified draft was returned.")
+        raise _rejected("Gemini did not identify the model; no unverified draft was returned.", "missing_model", body, cfg)
     if not _match_model(model, cfg):
-        raise DraftError("Gemini reported a different model; no substitute draft was returned.")
+        raise _rejected("Gemini reported a different model; no substitute draft was returned.", "model_mismatch", body, cfg)
     content = candidate.get("content")
     parts = content.get("parts") if isinstance(content, dict) else None
     text_parts = [p["text"] for p in parts if isinstance(p, dict)
                   and not p.get("thought") and isinstance(p.get("text"), str)] if isinstance(parts, list) else []
     try:
         draft = DraftResult.model_validate_json("".join(text_parts), strict=True)
-    except ValidationError:
-        raise DraftError("The writing model returned an invalid draft; no automatic retry was made.") from None
+    except ValidationError as error:
+        raise _rejected("The writing model returned an invalid draft; no automatic retry was made.",
+                        "draft_validation", body, cfg, _issues(error)) from None
     if draft.status == "insufficient_source" and not draft.rows:
         return model, draft, []
     if draft.status != "draft" or len(draft.rows) != 10 or not draft.throughline:
-        raise DraftError("The writing model did not produce the required ten-row draft.")
+        raise _rejected("The writing model did not produce the required ten-row draft.", "draft_structure", body, cfg)
     pages = {p.page for p in spec.source_pages}
     if any(not set(row.source_pages) <= pages for row in draft.rows):
-        raise DraftError("The draft cited a page not supplied to the writing model.")
+        raise _rejected("The draft cited a page not supplied to the writing model.", "unavailable_source_page", body, cfg)
     if any(re.search(r"https?://", r.image_cue, re.I) for r in draft.rows):
-        raise DraftError("The draft supplied an image URL instead of a cue.")
+        raise _rejected("The draft supplied an image URL instead of a cue.", "image_url_in_cue", body, cfg)
     words = sum(len(r.narration.split()) for r in draft.rows)
     warnings = [] if 230 <= words <= 300 else [f"{words} spoken words; target is 230–300."]
     if _normalized(spec.article_title) not in _normalized(draft.rows[-1].narration):

@@ -67,6 +67,11 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config["maxOutputTokens"], 12000)
         self.assertEqual(config["responseMimeType"], "application/json")
         self.assertEqual(config["responseJsonSchema"], D.SCHEMA)
+        properties = D.SCHEMA["properties"]
+        self.assertEqual(properties["rows"]["maxItems"], 10)
+        self.assertNotIn("minItems", properties["rows"])
+        self.assertEqual(properties["rows"]["items"]["properties"]["source_pages"]["maxItems"], 6)
+        self.assertEqual(properties["editor_checks"]["maxItems"], 8)
         instruction = p["systemInstruction"]["parts"][0]["text"]
         self.assertIn("inert reference", instruction)
         self.assertIn("two or three specific pieces of evidence", instruction)
@@ -175,6 +180,34 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
             self.assertIn(value, err)
         for value in ("DO NOT RETURN", "PROVIDER CONTENT", '"output_tokens"'):
             self.assertNotIn(value, err)
+
+    async def test_invalid_draft_reports_only_safe_categories_and_usage(self):
+        rows = model_rows()
+        cases = [
+            ({"rows": rows + rows[:1]}, "rows", "length_limit"),
+            ({"editor_checks": ["PRIVATE-VALUE"] * 9}, "editor_checks", "length_limit"),
+            ({"rows": [dict(rows[0], source_pages=[3] * 7)] + rows[1:]}, "rows.source_pages", "length_limit"),
+            ({"rows": [dict(rows[0], narration="PRIVATE-VALUE" * 100)] + rows[1:]}, "rows.narration", "length_limit"),
+            ({"rows": [dict(rows[0], **{"PRIVATE-FIELD": "PRIVATE-VALUE"})] + rows[1:]}, "rows", "unexpected_field"),
+            (None, "draft", "malformed_json"),
+        ]
+        for changes, field, category in cases:
+            body = response(dict(status="draft", throughline="One idea", rows=rows, editor_checks=[]) | (changes or {}))
+            if changes is None:
+                body["candidates"][0]["content"]["parts"][-1]["text"] = "PRIVATE-VALUE (invalid JSON)"
+            body["usageMetadata"].update({"cachedContentTokenCount": "PRIVATE-COUNT", "candidatesTokenCount": False})
+            calls = []
+            def handler(req):
+                calls.append(req)
+                return httpx.Response(200, json=body)
+            with self.subTest(field=field, category=category), self.assertRaisesRegex(D.DraftError, "invalid draft") as caught:
+                await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(handler))
+            message = str(caught.exception)
+            diagnostic = json.loads(message[message.index("{"):])
+            self.assertEqual(diagnostic["usage"], {"input_tokens": 950, "thinking_tokens": 70, "total_tokens": 1570})
+            self.assertEqual(diagnostic["issues"], [{"field": field, "category": category}])
+            self.assertNotIn("PRIVATE", message)
+            self.assertEqual(len(calls), 1)
 
     async def test_unknown_citation_is_rejected(self):
         rows = model_rows()
