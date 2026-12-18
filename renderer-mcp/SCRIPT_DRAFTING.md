@@ -1,62 +1,59 @@
-# Drafting scripts with a configured OpenAI model
+# Draft scripts with Gemini 4 Neon
 
-`draft_script` is an optional MCP tool. It takes printed-page article text
-(extracted from the PDF by the caller), title and author, plus an optional
-approved voice sample and editorial direction. It returns a ten-row narration
-draft, image cues, source page references, review notes, and a Markdown review
-table. It does not open files or URLs, search, stage a package, generate
-narration, render, publish, or approve anything.
+The optional `draft_script` tool sends printed-page article text to the
+Google Gemini API for a private Interpreting Interpreter draft. It returns
+a ten-row script, image cues, printed-page references, and editorial checks.
+It does not upload the PDF, search for pictures, stage a job, generate audio,
+render, publish, or approve anything. ElevenLabs Daniel and the renderer
+are unchanged.
 
-## Configure the server, not the host chat
-
-Set these on an isolated staging service first:
+## Configure isolated staging first
 
 - `SCRIPT_DRAFT_ENABLED=1` (off by default).
-- `SCRIPT_OPENAI_API_KEY`: supply a scoped OpenAI project key from the
-  server's secret manager. Never put it into a skill, user tool arguments,
-  Git, or the chat. An ElevenLabs or ChatGPT workspace token is not this key.
-- `SCRIPT_MODEL`: default `gpt-6.3-astra`. Use a model ID approved for this
-  project that supports Responses structured outputs and the chosen effort.
-  Use a dated snapshot when a supported one is available and strict
-  reproducibility is needed; the default alias is not a frozen snapshot.
-- `SCRIPT_REASONING_EFFORT`: default `high`. The accepted values are
-  `low`, `medium`, `high`, `xhigh`, and `max`; choose one supported by
-  the configured model.
+- `SCRIPT_GEMINI_API_KEY`: use an API-restricted key for a Foundation-controlled
+  Google Cloud project with Gemini API access and billing approved. Mount it
+  from Secret Manager. Never put it into a skill, request, Git, or chat.
+  ChatGPT workspace credits and prior OpenAI or ElevenLabs keys do not apply.
+- `SCRIPT_MODEL`: the default and supported value is `gemini-4-neon`. Clear an
+  old model override before enabling; invalid settings fail closed. The API
+  alias is not a dated snapshot. `SCRIPT_REASONING_EFFORT` defaults to `high`
+  (`low`, `medium`, `high`, or `xhigh`). The host agent model does not change.
 
-`renderer_status.script_drafting` reports local configuration readiness;
-it does not prove that the API project can call the model. First run a
-synthetic, explicitly approved smoke test on staging. There is no automatic
-retry or alternate-model fallback; any retry is a new billable request.
-The response reports the requested and provider-reported model identifiers,
-reasoning setting, prompt version, and token counts if provided. Model
-configuration does not change the host agent's chat model.
+`renderer_status.script_drafting` checks only local configuration. Verify
+actual access with one approved synthetic smoke test before sending real
+article text. The tool records the requested model and Google's reported model
+version, prompt version, and numeric usage (visible output and thinking tokens
+separate when provided). An incomplete, blocked, or unexpected-model response
+fails closed. No retries, redirects, continuation requests or model fallback.
 
-## Guide the workspace agent
+## Workspace agent instructions
 
-1. Extract the permitted article text into `source_pages`, using each
-   article's printed page number. Send only material needed for the draft.
-2. Explain that the selected text and optional approved voice sample go
-   to the configured OpenAI project and can incur usage charges. Ask for
-   approval before calling `draft_script` with `source_approved: true`.
-   The caller is responsible for obtaining real approval; the boolean is
-   not a substitute for the host service's action approval.
-3. Review the throughline, narration and citations against the PDF. Treat
-   image cues as suggestions, not verified assets. If the draft reports
-   missing source material, do not silently switch models or proceed.
-4. Assemble the renderer package, then use the existing `stage_package`
-   approval flow. The draft permission does not authorize voice, rendering
-   or publication. Show the complete script and picture sheet before
-   asking to render.
+1. Use `draft_script` for API-backed drafting. Extract the permitted article
+   text with PDF **printed** page numbers. Use an approved script from a
+   different article only if it is needed as a voice reference.
+2. Before invoking, get explicit user approval to send the selected article
+   text and any voice sample to Google and incur API usage. Set
+   `source_approved: true` only after that approval. If the feature is not
+   ready or the call fails, report the blocker instead of substituting another
+   model.
+3. Verify the draft against the article. Check quoted language, significant
+   claims, attribution and caveats. Present the script for approval and stop
+   if this is a draft-only request. Preserve a row-to-claim-and-page map for
+   the editor; it stays out of the captions, narration, and renderer parser.
+4. When asked to proceed, pass only the normal Video Script inputs to
+   `parse_lay_script`, not an extra citation table. Compare parsed row IDs
+   and narration against the reviewed copy, and show the otherwise unchanged
+   staged script and picture sheet alongside the source map. Get separate
+   approval before running the render.
 
-The tool sends the request only to OpenAI's Responses API. It accepts
-bounded source and sample text (100,000 source characters total and at
-most 6,000 output tokens including reasoning), does not supply tools to the
-writing model, and uses `store: false`. That setting is not a promise of
-zero provider retention; use the project's approved data controls. The
-renderer does not log or write source text, voice samples, provider error
-bodies, or draft contents to disk in this flow; the host conversation can
-retain tool input and output according to its own settings.
+The tool uses the native
+[GenerateContent endpoint](https://ai.google.dev/api/generate-content)
+with structured JSON, at most 100,000 article characters and a 6,000-token
+generation limit. It supplies no tools and no file or cached-content
+resources. Do not infer zero retention: review the Foundation's Google
+project data controls and the [Gemini API terms](https://ai.google.dev/gemini-api/terms)
+before sending private manuscripts. The renderer does not log source text,
+draft content, voice samples, secrets, or provider error bodies in this flow.
 
-For code verification, run `python -m unittest discover -s tests -p
-'test_drafting.py'` from this directory. Transport tests use only synthetic
-input and a mock API. No API key is required, and no provider calls are made.
+Run `python -m unittest discover -s tests -p 'test_drafting.py'` for transport
+and MCP tests with synthetic inputs. No secret or real provider call is needed.

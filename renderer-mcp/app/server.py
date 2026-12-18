@@ -87,7 +87,7 @@ def build_app(cfg: Config):
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
                       "For documentary pacing, call list_documentary_effects and choose an effect only if it clarifies the story. "
                       "For the archive spotlight, verify the source and the region in the staged portrait crop. "
-                      "If asked for model-pinned writing, use draft_script after the user approves the API call; it returns a draft only. "
+                      "For API-backed script drafting, use draft_script (Gemini 4 Neon) only after the user approves the Google API call; it returns a draft only. "
                       "get_sample_package returns a ready 3-row test package. Tools take no file paths or shell input."),
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
@@ -110,8 +110,8 @@ def build_app(cfg: Config):
     @mcp.tool(title="Draft a review-only Interpreter script", annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
     async def draft_script(request: DS.DraftInput) -> dict[str, Any]:
-        """Draft ten narration rows from supplied printed-page text using the server-configured OpenAI model.
-        Sends the text and any voice sample to OpenAI, which may bill for the request. First ask the user to approve
+        """Draft ten narration rows from supplied printed-page text using the server-configured Gemini 4 Neon model.
+        Sends the text and any voice sample to the Google Gemini API, which may bill for the request. First ask the user to approve
         that transmission and paid drafting call; only then set source_approved=true. Return the actual model and token
         usage. Does not find or download images, stage, narrate, render, publish, or give approval."""
         return await DS.generate(request, drafting)

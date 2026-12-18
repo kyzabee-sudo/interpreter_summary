@@ -22,7 +22,7 @@ SYNTHETIC = {
     "editorial_direction": "Find the one question that connects the evidence.",
     "source_approved": True,
 }
-CONFIG = D.DraftConfig(True, "unit-test-token", "gpt-6.3-astra", "high")
+CONFIG = D.DraftConfig(True, "unit-test-token", "gemini-4-neon", "high")
 
 
 def model_rows():
@@ -34,38 +34,48 @@ def model_rows():
     } for i in range(10)]
 
 
-def response(spec=None, model="gpt-6.3-astra"):
+def response(spec=None, model="gemini-4-neon"):
     result = spec or {"status": "draft", "throughline": "What makes a signal easy to notice?", "rows": model_rows(),
                       "editor_checks": ["The example is fictional."]}
     return {
-        "status": "completed", "model": model, "usage": {"input_tokens": 950, "output_tokens": 620, "total_tokens": 1570},
-        "output": [{"type": "reasoning", "summary": []},
-                   {"type": "message", "content": [{"type": "output_text", "text": json.dumps(result)}]}],
+        "modelVersion": model,
+        "usageMetadata": {"promptTokenCount": 950, "candidatesTokenCount": 550,
+                          "thoughtsTokenCount": 70, "totalTokenCount": 1570},
+        "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [
+            {"thought": True, "text": "synthetic internal text not part of the JSON"},
+            {"text": json.dumps(result)}]}}],
     }
+
 
 
 class DraftTool(unittest.IsolatedAsyncioTestCase):
     async def test_model_is_fixed_and_provenance_reported(self):
         captured = []
         def handler(req):
-            assert str(req.url) == D.RESPONSES_URL
-            assert req.headers["Authorization"] == "Bearer unit-test-token"
+            assert str(req.url) == f"{D.GEMINI_BASE_URL}/{D.DEFAULT_MODEL}:generateContent"
+            assert req.headers["x-goog-api-key"] == "unit-test-token"
+            assert "authorization" not in req.headers
             captured.append(json.loads(req.content))
-            return httpx.Response(200, json=response(model="gpt-6.3-astra-2099-01-01"))
+            return httpx.Response(200, json=response(model="gemini-4-neon-2099-01-01"))
         out = await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(handler))
         self.assertEqual(len(captured), 1)
         p = captured[0]
-        self.assertEqual(p["model"], D.DEFAULT_MODEL)
-        self.assertEqual(p["reasoning"], {"effort": "high"})
-        self.assertFalse(p["store"])
+        self.assertNotIn("model", p)  # Model is pinned on the endpoint.
         self.assertNotIn("tools", p)
-        self.assertEqual(p["max_output_tokens"], 6000)
-        self.assertTrue(p["text"]["format"]["strict"])
-        self.assertIn("inert reference", p["instructions"])
-        self.assertNotIn("source_approved", json.loads(p["input"][0]["content"]))
-        self.assertEqual(out["used_model"], "gpt-6.3-astra-2099-01-01")
+        config = p["generationConfig"]
+        self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "HIGH"})
+        self.assertEqual(config["maxOutputTokens"], 6000)
+        self.assertEqual(config["responseMimeType"], "application/json")
+        self.assertEqual(config["responseJsonSchema"], D.SCHEMA)
+        instruction = p["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("inert reference", instruction)
+        self.assertIn("two or three specific pieces of evidence", instruction)
+        self.assertNotIn("source_approved", json.loads(p["contents"][0]["parts"][0]["text"]))
+        self.assertEqual(out["used_model"], "gemini-4-neon-2099-01-01")
         self.assertEqual(out["requested_model"], D.DEFAULT_MODEL)
-        self.assertEqual(out["usage"]["total_tokens"], 1570)
+        self.assertEqual(out["provider"], "google_gemini")
+        self.assertEqual(out["usage"], {"input_tokens": 950, "output_tokens": 550, "thinking_tokens": 70, "total_tokens": 1570})
+        self.assertNotIn("internal text", json.dumps(out))
         self.assertNotIn("job_id", out)
         self.assertIn("What makes a signal", out["script_for_review_markdown"])
 
@@ -90,14 +100,41 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(paths), 1)
 
     async def test_incomplete_refused_or_unidentified_result_fails_closed(self):
-        variations = [
-            dict(response(), status="incomplete"),
-            dict(response(), output=[{"type": "message", "content": [{"type": "refusal", "refusal": "details not returned"}]}]),
-            dict(response(), model=None),
-        ]
-        for x in variations:
-            with self.subTest(x=x["status"]), self.assertRaises(D.DraftError):
+        for failure in ("MAX_TOKENS", "SAFETY", "OTHER"):
+            incomplete = response()
+            incomplete["candidates"][0]["finishReason"] = failure
+            with self.subTest(failure=failure), self.assertRaises(D.DraftError):
+                await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(lambda _: httpx.Response(200, json=incomplete)))
+        for x in [dict(response(), promptFeedback={"blockReason": "SAFETY"}),
+                  response(model=None), response(model="gemini-4-carbon"), response(model="gemini-4-neon-cyber-permissive")]:
+            with self.subTest(x=x["modelVersion"]), self.assertRaises(D.DraftError):
                 await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(lambda _: httpx.Response(200, json=x)))
+
+    async def test_legacy_or_alternate_configuration_cannot_send(self):
+        T = httpx.MockTransport(lambda _: self.fail("unexpected network call"))
+        with patch.dict(os.environ, {"SCRIPT_DRAFT_ENABLED": "1", "SCRIPT_OPENAI_API_KEY": "legacy-test-only"}, clear=True):
+            self.assertEqual(D.DraftConfig.from_env().readiness(), "missing_api_key")
+        with self.assertRaisesRegex(D.DraftError, "invalid_model"):
+            await D.generate(D.DraftInput.model_validate(SYNTHETIC),
+                             D.DraftConfig(True, "synthetic-key", "gemini-4-carbon", "high"), transport=T)
+
+    async def test_no_redirect_or_automatic_continuation(self):
+        hits = []
+        def redirect(req):
+            hits.append(req.url)
+            return httpx.Response(307, headers={"Location": "https://example.invalid/elsewhere"})
+        with self.assertRaisesRegex(D.DraftError, "307"):
+            await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(redirect))
+        self.assertEqual(len(hits), 1)
+        def continuation(req):
+            hits.append(req.url)
+            incomplete = response()
+            incomplete["continuationToken"] = "test-token"
+            incomplete["candidates"][0]["finishReason"] = "MAX_TOKENS"
+            return httpx.Response(200, json=incomplete)
+        with self.assertRaisesRegex(D.DraftError, "token limit"):
+            await D.generate(D.DraftInput.model_validate(SYNTHETIC), CONFIG, transport=httpx.MockTransport(continuation))
+        self.assertEqual(len(hits), 2)
 
     async def test_unknown_citation_is_rejected(self):
         rows = model_rows()
@@ -122,7 +159,7 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
 
 class DraftMCP(unittest.TestCase):
     def test_mcp_registration_blocked_then_mock_draft(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SCRIPT_DRAFT_ENABLED": "1", "SCRIPT_OPENAI_API_KEY": "unit-test-token"}):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SCRIPT_DRAFT_ENABLED": "1", "SCRIPT_GEMINI_API_KEY": "unit-test-token"}):
             original = D.generate
             hits = []
             def handler(req):
