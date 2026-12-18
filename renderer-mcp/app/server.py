@@ -11,6 +11,7 @@ from starlette.concurrency import iterate_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from .config import Config
+from . import drafting as DS
 from . import renderer as R
 from . import package as P
 from . import review as RV
@@ -83,12 +84,14 @@ def build_app(cfg: Config):
                       "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
                       "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
+                      "For API-backed script drafting, use draft_script (Gemini 4 Neon) only after the user approves the Google API call; it returns a draft only. "
                       "get_sample_package returns a ready 3-row test package. Tools take no file paths or shell input."),
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
     )
     store = ArtifactStore(cfg)
     jobs = P.Jobs(cfg, store)
+    drafting = DS.DraftConfig.from_env()
     if store.enabled: threading.Thread(target=store.selfcheck, daemon=True).start()
 
     @mcp.tool(title="Renderer status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -98,7 +101,17 @@ def build_app(cfg: Config):
         return dict(ok=bool(ff and fx["present"] and R.renderer_version(cfg)), ffmpeg_version=ff, renderer_version=R.renderer_version(cfg),
                     fixture_present=fx["present"], fixture=fx, render_busy=jobs.busy is not None,
                     download_link_ttl_seconds=cfg.download_ttl, elevenlabs_key_configured=cfg.elevenlabs_key_set,
-                    tts_char_cap_per_job=jobs.max_chars, tts_chars_today=jobs.chars_today, tts_char_cap_per_day=jobs.max_day)
+                    tts_char_cap_per_job=jobs.max_chars, tts_chars_today=jobs.chars_today, tts_char_cap_per_day=jobs.max_day,
+                    script_drafting=drafting.public_status())
+
+    @mcp.tool(title="Draft a review-only Interpreter script", annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def draft_script(request: DS.DraftInput) -> dict[str, Any]:
+        """Draft ten narration rows from supplied printed-page text using the server-configured Gemini 4 Neon model.
+        Sends the text and any voice sample to the Google Gemini API, which may bill for the request. First ask the user to approve
+        that transmission and paid drafting call; only then set source_approved=true. Return the actual model and token
+        usage. Does not find or download images, stage, narrate, render, publish, or give approval."""
+        return await DS.generate(request, drafting)
 
     @mcp.tool(title="Render Benson row one", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
     async def render_benson_row_one() -> dict[str, Any]:
@@ -336,11 +349,12 @@ def build_app(cfg: Config):
             if isinstance(x, list): return [walk(v) for v in x]
             return x
         return walk(schema)
-    for tool_name in ("render_package", "stage_package"):
+    for tool_name in ("render_package", "stage_package", "draft_script"):
         t = mcp._tool_manager.get_tool(tool_name)
         sch = _simplify(_inline(t.parameters))
-        sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description":
-            "Images (or override audio) attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
+        if tool_name != "draft_script":
+            sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description":
+                "Images (or override audio) attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
         t.parameters = sch
 
     async def healthz(_: Request) -> Response:
