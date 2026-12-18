@@ -31,13 +31,19 @@ class DraftConfig:
     api_key: str = field(default="", repr=False)
     model: str = DEFAULT_MODEL
     reasoning_effort: str = DEFAULT_EFFORT
+    use_provider_output_limit: bool = False
 
     @classmethod
     def from_env(cls):
         return cls(enabled=os.getenv("SCRIPT_DRAFT_ENABLED", "") == "1",
                    api_key=os.getenv("SCRIPT_GEMINI_API_KEY", "").strip(),
                    model=os.getenv("SCRIPT_MODEL", DEFAULT_MODEL).strip(),
-                   reasoning_effort=os.getenv("SCRIPT_REASONING_EFFORT", DEFAULT_EFFORT).strip())
+                   reasoning_effort=os.getenv("SCRIPT_REASONING_EFFORT", DEFAULT_EFFORT).strip(),
+                   use_provider_output_limit=os.getenv("SCRIPT_USE_PROVIDER_OUTPUT_LIMIT", "") == "1")
+
+    @property
+    def max_output_tokens(self):
+        return None if self.use_provider_output_limit else MAX_OUTPUT_TOKENS
 
     def _valid_model(self):
         return self.model == DEFAULT_MODEL and self.model != self.api_key
@@ -45,7 +51,7 @@ class DraftConfig:
     def public_status(self):
         return {"status": self.readiness(), "provider": "google_gemini", "configured_model": self.model if self._valid_model() else None,
                 "reasoning_effort": self.reasoning_effort if self.reasoning_effort in EFFORTS else None,
-                "max_output_tokens": MAX_OUTPUT_TOKENS, "diagnostics_version": DRAFT_DIAGNOSTICS_VERSION}
+                "max_output_tokens": self.max_output_tokens, "diagnostics_version": DRAFT_DIAGNOSTICS_VERSION}
 
     def readiness(self):
         if not self.enabled:
@@ -139,7 +145,7 @@ def _request_payload(spec: DraftInput, cfg: DraftConfig):
             "responseMimeType": "application/json",
             "responseJsonSchema": SCHEMA,
             "thinkingConfig": {"thinkingLevel": cfg.reasoning_effort.upper()},
-            "maxOutputTokens": MAX_OUTPUT_TOKENS,
+            **({"maxOutputTokens": cfg.max_output_tokens} if cfg.max_output_tokens is not None else {}),
             "candidateCount": 1,
         },
     }
@@ -215,7 +221,7 @@ def _review_response(body, spec, cfg):
     candidate = candidates[0]
     if candidate.get("finishReason") == "MAX_TOKENS":
         model = body.get("modelVersion")
-        diagnostics = {"max_output_tokens": MAX_OUTPUT_TOKENS, "usage": _usage(body)}
+        diagnostics = {"max_output_tokens": cfg.max_output_tokens, "usage": _usage(body)}
         if _match_model(model, cfg):
             diagnostics["used_model"] = model
         raise DraftError("Gemini reached the draft token limit; no automatic retry was made. "
@@ -306,7 +312,8 @@ async def generate(spec: DraftInput, cfg: DraftConfig, *, transport=None):
     if state != "ready":
         raise DraftError(f"Script drafting is not ready ({state}); no provider request was made.")
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(90, connect=10), follow_redirects=False) as client:
+        timeout_seconds = 180 if cfg.use_provider_output_limit else 90
+        async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(timeout_seconds, connect=10), follow_redirects=False) as client:
             response = await client.post(f"{GEMINI_BASE_URL}/{cfg.model}:generateContent", json=_request_payload(spec, cfg),
                 headers={"x-goog-api-key": cfg.api_key})
     except httpx.RequestError:

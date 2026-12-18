@@ -84,6 +84,29 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("job_id", out)
         self.assertIn("What makes a signal", out["script_for_review_markdown"])
 
+    async def test_provider_limit_is_opt_in_and_omitted_from_request(self):
+        with patch.dict(os.environ, {"SCRIPT_DRAFT_ENABLED": "1", "SCRIPT_GEMINI_API_KEY": "unit-test-token",
+                                     "SCRIPT_USE_PROVIDER_OUTPUT_LIMIT": "1"}, clear=True):
+            cfg = D.DraftConfig.from_env()
+        self.assertIsNone(cfg.public_status()["max_output_tokens"])
+        self.assertEqual(CONFIG.public_status()["max_output_tokens"], 12000)
+        hits = []
+        def handler(req):
+            hits.append(req)
+            payload = json.loads(req.content)["generationConfig"]
+            self.assertNotIn("maxOutputTokens", payload)
+            self.assertEqual(payload["thinkingConfig"], {"thinkingLevel": "HIGH"})
+            self.assertEqual(req.extensions["timeout"]["read"], 180)
+            return httpx.Response(200, json=response())
+        denied = D.DraftInput.model_validate(dict(SYNTHETIC, source_approved=False))
+        with self.assertRaisesRegex(D.DraftError, "approve"):
+            await D.generate(denied, cfg, transport=httpx.MockTransport(handler))
+        self.assertEqual(hits, [])
+        out = await D.generate(D.DraftInput.model_validate(SYNTHETIC), cfg,
+                               transport=httpx.MockTransport(handler))
+        self.assertEqual(out["status"], "draft_only")
+        self.assertEqual(len(hits), 1)
+
     async def test_no_call_without_approval_or_configuration(self):
         T = httpx.MockTransport(lambda _: self.fail("unexpected network call"))
         with self.assertRaisesRegex(D.DraftError, "approve"):
