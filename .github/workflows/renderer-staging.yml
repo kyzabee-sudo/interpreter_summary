@@ -1,5 +1,6 @@
 name: Deploy isolated renderer staging
-run-name: 'Renderer staging: ${{ inputs.renderer_sha }}'
+run-name: >-
+  Renderer staging (${{ inputs.operation || 'visual-smoke' }}): ${{ inputs.renderer_sha || github.sha }}
 
 on:
   workflow_dispatch:
@@ -8,6 +9,17 @@ on:
         description: "Full reviewed interpreter_summary commit SHA"
         required: true
         type: string
+      operation:
+        description: Deploy shared staging, or smoke test the dedicated synthetic service
+        type: choice
+        options: [deploy, visual-smoke]
+        default: deploy
+  push:
+    branches: [main]
+    paths:
+      - 'renderer-mcp/**'
+      - '.github/workflows/renderer-staging.yml'
+      - '.github/scripts/renderer_visual_smoke*'
 
 permissions: {}
 
@@ -17,7 +29,9 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.RENDERER_VISUAL_SMOKE_ON_MAIN == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -25,16 +39,16 @@ jobs:
     steps:
       - name: Require an exact revision
         env:
-          TARGET_SHA: ${{ inputs.renderer_sha }}
+          TARGET_SHA: ${{ inputs.renderer_sha || github.sha }}
         run: '[[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.renderer_sha }}
+          ref: ${{ inputs.renderer_sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Build without Google credentials
         env:
-          TARGET_SHA: ${{ inputs.renderer_sha }}
+          TARGET_SHA: ${{ inputs.renderer_sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TARGET_SHA"
@@ -55,6 +69,7 @@ jobs:
           compression-level: 0
 
   deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -65,7 +80,7 @@ jobs:
       PROJECT: ${{ vars.RENDERER_STAGING_PROJECT }}
       PROD_PROJECT: ${{ vars.RENDERER_PRODUCTION_PROJECT }}
       REGION: ${{ vars.RENDERER_STAGING_REGION }}
-      TARGET_SHA: ${{ inputs.renderer_sha }}
+      TARGET_SHA: ${{ inputs.renderer_sha || github.sha }}
       SERVICE: renderer-mcp-stage
       REPOSITORY: renderer-staging
     steps:
@@ -107,3 +122,48 @@ jobs:
           printf '### Staging image digest\n\n`%s`\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
           gcloud run services update "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$IMAGE@$DIGEST" --quiet
           gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='yaml(status.latestReadyRevisionName,status.url,status.traffic)'
+
+  visual-smoke:
+    if: github.event_name == 'push' || inputs.operation == 'visual-smoke'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: renderer-staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT: ${{ vars.RENDERER_STAGING_PROJECT }}
+      PROD_PROJECT: ${{ vars.RENDERER_PRODUCTION_PROJECT }}
+      REGION: ${{ vars.RENDERER_STAGING_REGION }}
+      TARGET_SHA: ${{ inputs.renderer_sha || github.sha }}
+      SMOKE_PROJECT_NUMBER: '590702571129'
+    steps:
+      # The privileged job executes orchestration from protected main, never the candidate commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Validate exact target and smoke harness
+        run: |
+          .github/scripts/renderer_visual_smoke_run.sh validate
+          command -v ffmpeg
+          command -v ffprobe
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .github/scripts -p 'test_renderer_visual_smoke*.py'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: renderer-image
+          path: ${{ runner.temp }}/renderer-image
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          project_id: ${{ vars.RENDERER_STAGING_PROJECT }}
+          workload_identity_provider: ${{ vars.RENDERER_STAGING_WIF_PROVIDER }}
+          service_account: ${{ vars.RENDERER_STAGING_DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Run a synthetic smoke test on a zero-traffic revision
+        timeout-minutes: 10
+        run: .github/scripts/renderer_visual_smoke_run.sh run
+      - name: Remove this run's tag even after a failed test
+        if: always()
+        run: .github/scripts/renderer_visual_smoke_run.sh cleanup
