@@ -116,6 +116,45 @@ class Routing(unittest.TestCase):
             self.assertIn("split or tagged", error)
             self.assertEqual(len(calls), 1)
 
+    def test_preflight_refuses_runtime_drift_without_printing_values(self):
+        fixtures = [
+            ("run.googleapis.com/cpu-throttling", lambda d: d.update(metadata={
+                "annotations": {"run.googleapis.com/cpu-throttling": "false"}})),
+            ("memory", lambda d: d["spec"]["containers"][0].update(resources={"limits": {"memory": "1Gi"}})),
+            ("container_command", lambda d: d["spec"]["containers"][0].update(command=["private-example"])),
+            ("container_concurrency", lambda d: d["spec"].update(containerConcurrency=11)),
+            ("timeout_seconds", lambda d: d["spec"].update(timeoutSeconds=12)),
+        ]
+        for field, change in fixtures:
+            with self.subTest(field=field):
+                doc = svc(SMOKE, OLD)
+                change(doc["spec"]["template"])
+                error, calls = self.simulate(before=doc)
+                self.assertIn(field, error)
+                self.assertNotIn("private-example", error)
+                self.assertNotIn("1Gi", error)
+                self.assertEqual(len(calls), 2)
+
+    def test_candidate_runtime_drift_prevents_promotion(self):
+        candidate = rev(NEW)
+        candidate["metadata"]["annotations"] = {"autoscaling.knative.dev/maxScale": "99"}
+        error, calls = self.simulate(candidate=candidate)
+        self.assertIn("autoscaling.knative.dev/maxScale", error)
+        self.assertNotIn("99", error)
+        self.assertFalse(any("update-traffic" in call for call in calls))
+
+    def test_generated_metadata_and_equivalent_cpu_memory_are_not_drift(self):
+        homes = svc(SMOKE, OLD)
+        template = homes["spec"]["template"]
+        template["metadata"] = {"annotations": {"run.googleapis.com/operation-id": "one"}}
+        template["spec"]["containers"][0]["resources"] = {"limits": {"cpu": "1", "memory": "1Gi"}}
+        served = rev(OLD)
+        served["metadata"]["annotations"] = {"run.googleapis.com/operation-id": "two",
+                                             "run.googleapis.com/cpu-throttling": "true"}
+        served["spec"]["containers"][0]["resources"] = {"limits": {"cpu": "1000m", "memory": "1024Mi"}}
+        self.assertEqual(deploy.runtime(template, deploy.requested({}))[2],
+                         deploy.runtime(served, deploy.requested({}))[2])
+
     def test_postcheck_requires_latest_traffic_policy(self):
         error, calls = self.simulate(after=svc(NEW, NEW))
         self.assertIn("100% LATEST", error)

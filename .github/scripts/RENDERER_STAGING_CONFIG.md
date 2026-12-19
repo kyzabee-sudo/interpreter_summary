@@ -32,7 +32,9 @@ not the temporary smoke-test hostname.
 The workflow accepts a pinned or LATEST 100% staging assignment with no tags.
 It refuses split traffic, experimental tags, or a latest template that differs
 from the serving revision in unmanaged env entries, secret bindings, volumes,
-mounts, or runtime identity. If one of the unset optional fields differs, set
+mounts, runtime identity, CPU/memory, entry point, request limits, or
+behavior-affecting revision annotations such as CPU allocation or scaling.
+It reports differing field names, never values. If one of the unset optional fields differs, set
 the intended allowlisted value explicitly before retrying. An existing
 unmanaged drift needs one-time staging admin review; the workflow never
 copies or overwrites those bindings to get a deploy through. Use the existing
@@ -41,7 +43,9 @@ Google Cloud admin process for changes to secrets.
 The new image is deployed by digest at zero traffic. Only after the workflow
 checks the exact ready revision, image, URL, settings and unchanged bindings
 does it direct 100% of traffic to LATEST. It checks both the desired LATEST
-policy and the effective revision afterward. Do not make concurrent manual
+policy and the effective revision afterward. After an approved rollout, an
+operator can use read-only `renderer_status` to check Neon/High and a null
+maximum output token limit (Google’s default), without making a Gemini call. Do not make concurrent manual
 Cloud Run changes during this workflow: its GitHub concurrency group
 serializes workflow runs, not console/API actions. A failed pre-promotion
 check leaves the prior revision serving; a no-traffic deploy can pin it.

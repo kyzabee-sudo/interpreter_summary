@@ -1,5 +1,6 @@
 """Deploy a reviewed image and an allowlisted config to the existing staging service."""
 import json
+from decimal import Decimal
 import os
 import re
 import subprocess
@@ -17,6 +18,30 @@ FLAGS = {
     "SCRIPT_DRAFT_ENABLED": ("0", "1"),
     "SCRIPT_REASONING_EFFORT": ("low", "medium", "high", "xhigh"),
     "SCRIPT_USE_PROVIDER_OUTPUT_LIMIT": ("0", "1"),
+}
+
+
+# Cloud Run v1 stores revision-level infrastructure settings in metadata.
+# Compare behavior-affecting fields, not generated operation/creator metadata.
+RUNTIME_ANNOTATIONS = {
+    "autoscaling.knative.dev/minScale": "0",
+    "autoscaling.knative.dev/maxScale": None,
+    "run.googleapis.com/scaling-cpu-target": None,
+    "run.googleapis.com/scaling-concurrency-target": None,
+    "run.googleapis.com/cpu-throttling": "true",
+    "run.googleapis.com/startup-cpu-boost": None,
+    "run.googleapis.com/sessionAffinity": None,
+    "run.googleapis.com/cloudsql-instances": None,
+    "run.googleapis.com/execution-environment": None,
+    "run.googleapis.com/vpc-access-connector": None,
+    "run.googleapis.com/vpc-access-egress": None,
+    "run.googleapis.com/network-interfaces": None,
+    "run.googleapis.com/ambient-networking": None,
+    "run.googleapis.com/ambient-scope": None,
+    "run.googleapis.com/encryption-key": None,
+    "run.googleapis.com/container-dependencies": None,
+    "run.googleapis.com/base-images": None,
+    "run.googleapis.com/gpu-zonal-redundancy-disabled": None,
 }
 
 
@@ -98,7 +123,18 @@ def traffic_target(doc):
     return positive[0].get("revisionName")
 
 
-def runtime(spec, managed):
+def quantity(value, units):
+    if value is None:
+        return None
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([A-Za-z]*)", str(value))
+    if not match or match[2] not in units:
+        return value
+    return Decimal(match[1]) * units[match[2]]
+
+
+def runtime(snapshot, managed):
+    spec = snapshot.get("spec", {})
+    annotations = snapshot.get("metadata", {}).get("annotations", {})
     containers = spec.get("containers", [])
     need(len(containers) == 1, "Expected exactly one staging renderer container.")
     env = containers[0].get("env", [])
@@ -107,8 +143,17 @@ def runtime(spec, managed):
     values = {entry["name"]: entry for entry in env}
     need(all("valueFrom" not in values.get(key, {}) and "valueSource" not in values.get(key, {})
              for key in managed), "A managed staging setting is a secret reference; refusing to overwrite it.")
+    limits = containers[0].get("resources", {}).get("limits", {})
     # Compare private binding descriptors only in-process; never print them.
     return containers[0], values, {
+        "cpu": quantity(limits.get("cpu"), {"": Decimal(1), "m": Decimal("0.001")}),
+        "memory": quantity(limits.get("memory"), {"": 1, "Mi": 2**20, "Gi": 2**30}),
+        "other_resource_limits": {k: v for k, v in limits.items() if k not in {"cpu", "memory"}},
+        "container_command": containers[0].get("command") or [],
+        "container_args": containers[0].get("args") or [],
+        "container_concurrency": spec.get("containerConcurrency"),
+        "timeout_seconds": spec.get("timeoutSeconds"),
+        **{key: annotations.get(key, default) for key, default in RUNTIME_ANNOTATIONS.items()},
         "unmanaged_env": {key: entry for key, entry in values.items() if key not in managed},
         "mounts": containers[0].get("volumeMounts", []),
         "volumes": spec.get("volumes", []),
@@ -116,17 +161,23 @@ def runtime(spec, managed):
     }
 
 
+
+def require_unchanged(baseline, observed, context):
+    fields = sorted(key for key in baseline if baseline[key] != observed[key])
+    need(not fields, f"{context} outside the allowlist: {', '.join(fields)}.")
+
+
 def verify_candidate(doc, name, image, entries, baseline):
     ready = any(c.get("type") == "Ready" and c.get("status") == "True"
                 for c in doc.get("status", {}).get("conditions", []))
     need(ready and doc.get("metadata", {}).get("name") == name, "Candidate is not Ready.")
-    container, values, preserved = runtime(doc.get("spec", {}), entries)
+    container, values, preserved = runtime(doc, entries)
     need(container.get("image") == image, "Candidate image is not the reviewed digest.")
     resolved = doc.get("status", {}).get("imageDigest")
     need(not resolved or resolved.endswith(image.split("@", 1)[1]), "Resolved digest does not match.")
     need(all(values.get(key, {}).get("value") == value for key, value in entries.items()),
          "Candidate did not apply the pinned staging URL and requested settings.")
-    need(baseline == preserved, "Candidate changed settings or bindings outside the allowlist.")
+    require_unchanged(baseline, preserved, "Candidate differs")
 
 
 def deploy(environ, image):
@@ -139,11 +190,9 @@ def deploy(environ, image):
     current = revision(previous)
     # Only permit a stale tagged template to differ in settings this run will
     # actually reset. Otherwise an image update could inherit missing bindings.
-    _, _, baseline = runtime(current.get("spec", {}), entries)
-    _, _, template = runtime(before.get("spec", {}).get("template", {}).get("spec", {}), entries)
-    need(baseline == template,
-         "Latest template and serving revision differ outside the allowlist; no changes made. "
-         "Have a staging admin review and restore the known-good settings and bindings.")
+    _, _, baseline = runtime(current, entries)
+    _, _, template = runtime(before.get("spec", {}).get("template", {}), entries)
+    require_unchanged(baseline, template, "Latest template differs from the serving revision (no changes made)")
     updates = ",".join(f"{key}={value}" for key, value in sorted(entries.items()))
     cli(["services", "update", SERVICE, "--image", image, "--revision-suffix", suffix,
          "--update-env-vars", updates, "--no-traffic", "--quiet"], "Create zero-traffic staging revision")
