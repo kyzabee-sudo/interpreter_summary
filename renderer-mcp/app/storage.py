@@ -50,6 +50,19 @@ class ArtifactStore:
             log.warning("job %s GCS upload failed: %s", job_id, type(e).__name__)
             return False
 
+    def put_reuse(self, job_id: str, name: str, file: Path):
+        self._b().blob(self.key(job_id, name)).upload_from_filename(
+            str(file), content_type="application/zip", timeout=45)
+
+    def get_reuse(self, job_id: str, name: str, limit: int):
+        found = self.open_blob(job_id, name)
+        if not found:
+            return None
+        blob, size = found
+        if size is None or not 0 < size <= limit:
+            return None
+        return blob.download_as_bytes(timeout=45, if_generation_match=blob.generation)
+
     def selfcheck(self) -> None:
         """Startup probe (logged only): proves the client + service-account permissions work. Lists at most one object."""
         if not self.enabled:

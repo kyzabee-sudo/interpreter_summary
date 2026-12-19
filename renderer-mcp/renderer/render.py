@@ -419,6 +419,7 @@ class Project:
                     zoom_rate=self.c['zoom_rate'], text_zoom_rate=self.c['text_zoom_rate'], pan_speed_px_s=self.c['pan_speed'],
                     logo_box=[self.LX, self.LY, self.LX + self.c['logo_size'], self.LY + self.c['logo_size']],
                     caption_y=self.c['caption_y'],
+                    exact_caps=self.caps,
                     rows=[(r['i'], round(r['start'], 2), round(r['dur'], 2)) for r in self.rows],
                     caps=[[round(a, 2), round(b, 2), t, self.capimg(t)[1], list(self.capimg(t)[0].size)] for a, b, t in self.caps],
                     scenes=[dict(i=i, start=round(s['start'], 2), end=round(s['end'], 2), hard=s['hard'], label=s['label'],
@@ -486,6 +487,7 @@ def main():
     ap.add_argument('--dry', action='store_true'); ap.add_argument('--preview', nargs='*')
     ap.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 2))
     ap.add_argument('--audio-only', action='store_true', help='re-master narration and re-mux onto an existing video_silent.mp4')
+    ap.add_argument('--reuse-audio', action='store_true', help='mux the verified server-local mastered narration without remastering')
     ap.add_argument('--name', default=None, help='output base name (default: project "output_name" or "video")')
     a = ap.parse_args()
     for tool in ('ffmpeg', 'ffprobe'):
@@ -521,7 +523,12 @@ def main():
         with open(lst, 'w') as f:
             for j in jobs: f.write(f"file 'parts/p{j[2]:02d}.mp4'\n")
         subprocess.check_call(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', lst, '-c', 'copy', silent])
-    narr = build_narration(P, a.out)
+    if a.reuse_audio:
+        narr = os.path.join(P.dir, "reuse-narr.m4a")
+        if not os.path.isfile(narr) or not os.path.getsize(narr):
+            raise SystemExit("missing exact mastered narration")
+    else:
+        narr = build_narration(P, a.out)
     final = os.path.join(a.out, name + '.mp4')
     subprocess.check_call(['ffmpeg', '-y', '-loglevel', 'error', '-i', silent, '-i', narr, '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
                            '-c:a', 'copy', '-movflags', '+faststart', '-t', f'{N / FPS:.3f}', final])
