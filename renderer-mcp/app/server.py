@@ -133,16 +133,19 @@ def build_app(cfg: Config):
 
     _closed = dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
 
+    def _remember_stage(v: dict) -> dict:
+        meta = v["meta"]; staged = [(j, d) for j, d in jobs.jobs.items() if d["state"] == "staged"]
+        for j, d in sorted(staged, key=lambda x: x[1]["created"])[:max(0, len(staged) - 4)]:
+            shutil.rmtree(d["v"]["job"], ignore_errors=True); jobs.jobs.pop(j, None)
+        jobs.jobs[meta["job_id"]] = dict(state="staged", progress=0.0, created=time.time(), meta=meta, rows_voiced=0, tts_chars_used=0, v=v)
+        return v
+
     async def _stage(package: P.Package, files: list[P.FileRef] | None) -> dict:
         try:
             v = await asyncio.to_thread(P.validate, cfg, jobs, package, files or [])
         except P.PackageError as e:
             raise ValueError("Package not accepted: " + str(e))
-        meta = v["meta"]; staged = [(j, d) for j, d in jobs.jobs.items() if d["state"] == "staged"]
-        for j, d in sorted(staged, key=lambda x: x[1]["created"])[:max(0, len(staged) - 4)]:   # keep at most 5 staged packages
-            shutil.rmtree(d["v"]["job"], ignore_errors=True); jobs.jobs.pop(j, None)
-        jobs.jobs[meta["job_id"]] = dict(state="staged", progress=0.0, created=time.time(), meta=meta, rows_voiced=0, tts_chars_used=0, v=v)
-        return v
+        return _remember_stage(v)
 
     def _start(job_id: str, key: str) -> dict:
         st = jobs.jobs.get(job_id)
@@ -156,7 +159,7 @@ def build_app(cfg: Config):
             raise RuntimeError("Another render is running; wait for it to finish (render_job_status) and try again.")
         try:
             st.update(state="queued", created=time.time())
-            threading.Thread(target=P.run_job, args=(cfg, jobs, v, key), daemon=True).start()
+            threading.Thread(target=P.run_job, args=(cfg, jobs, v, "" if v.get("visual_reuse") else key), daemon=True).start()
         except P.PackageError as e:
             jobs.release(); raise ValueError("Package not accepted: " + str(e))
         except Exception:
@@ -205,6 +208,31 @@ def build_app(cfg: Config):
                     next_step="Show script_for_approval_markdown (and the picture sheet) to the user and ask for approval. Only after they approve, call start_render with this job_id and script_approved=true.")
         sheet = await asyncio.to_thread(S.image_sheet, v["job"], v["rows"], v["refs"])
         return [json.dumps(info, ensure_ascii=False), McpImage(data=sheet, format="jpeg")]
+
+    if cfg.visual_reuse_enabled:
+        @mcp.tool(title="Stage a visual-only rerender",
+                  meta={"openai/fileParams": ["files"]}, structured_output=False,
+                  annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+        async def stage_visual_revision(revision: P.VisualRevision, files: list[P.FileRef] | None = None) -> list:
+            """Provide a completed job ID from this renderer environment and one revised visual row per original narration row.
+            Ordinary image, quote, motion and phrase-cued extra shots are supported; no custom animations.
+            Existing script, mastered audio and exact caption timing are locked. A legacy job without the private reuse archive
+            cannot be rerendered this way; no automatic fallback, voice generation or charges. Show the picture sheet to the user;
+            once approved, call start_render with the staged job ID and script_approved=true."""
+            v = await asyncio.to_thread(P.stage_visual_revision, cfg, jobs, revision, files or [])
+            meta = v["meta"]
+            try:
+                sheet = await asyncio.to_thread(S.image_sheet, v["job"], v["rows"], v["refs"])
+                handout = S.handout_markdown(meta, v["rows"], v["refs"])
+            except Exception:
+                shutil.rmtree(v["job"], ignore_errors=True)
+                raise
+            _remember_stage(v)
+            info = dict(job_id=meta["job_id"], state="staged", source_job_id=revision.source_job_id,
+                        rows=meta["rows"], voice_characters=0, warnings=meta["warnings"],
+                        script_for_approval_markdown=handout,
+                        next_step="Show the picture sheet for approval; then call start_render for this staged visual revision.")
+            return [json.dumps(info, ensure_ascii=False), McpImage(data=sheet, format="jpeg")]
 
     @mcp.tool(title="Start rendering a staged package", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
     async def start_render(job_id: str, script_approved: bool = False) -> dict[str, Any]:
@@ -268,7 +296,9 @@ def build_app(cfg: Config):
                             duration_seconds=gm.get("duration_seconds"), width=gm.get("width"), height=gm.get("height"),
                             size_bytes=gm.get("size_bytes"), audio_codec=gm.get("audio_codec"),
                             voice_characters_used=gm.get("tts_chars_used"), tts_cache_hits=gm.get("tts_cache_hits"),
-                            tts_cache_misses=gm.get("tts_cache_misses"))
+                            tts_cache_misses=gm.get("tts_cache_misses"),
+                            visual_reuse_available=gm.get("visual_reuse_available", False),
+                            visual_source_job_id=gm.get("visual_source_job_id"), visual_shots=gm.get("visual_shots"))
         if not st:
             raise ValueError("Unknown job_id (running jobs are lost if the server restarted; finished renders are kept for 8 days when cloud storage is configured, otherwise about an hour).")
         end = time.time() + max(0, min(int(wait_seconds or 0), 45))
@@ -282,7 +312,9 @@ def build_app(cfg: Config):
         if st["state"] == "done":
             url, exp = signed_url(cfg, secret, job_id); r = st["result"]
             out.update(download_url=url, expires_in_seconds=cfg.download_ttl, file_name=m["file"], duration_seconds=r["duration_seconds"],
-                       width=r["width"], height=r["height"], size_bytes=r["size_bytes"], audio_codec=r["audio_codec"])
+                       width=r["width"], height=r["height"], size_bytes=r["size_bytes"], audio_codec=r["audio_codec"],
+                       visual_reuse_available=m.get("visual_reuse_available", False),
+                       visual_source_job_id=m.get("visual_source_job_id"), visual_shots=m.get("visual_shots"))
         elif st["state"] == "failed":
             out["error"] = st.get("error")
         else:
@@ -349,12 +381,13 @@ def build_app(cfg: Config):
             if isinstance(x, list): return [walk(v) for v in x]
             return x
         return walk(schema)
-    for tool_name in ("render_package", "stage_package", "draft_script"):
+    for tool_name in ("render_package", "stage_package", "draft_script") + (("stage_visual_revision",) if cfg.visual_reuse_enabled else ()):
         t = mcp._tool_manager.get_tool(tool_name)
         sch = _simplify(_inline(t.parameters))
         if tool_name != "draft_script":
+            attachments = "Images" if tool_name == "stage_visual_revision" else "Images (or override audio)"
             sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description":
-                "Images (or override audio) attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
+                f"{attachments} attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
         t.parameters = sch
 
     async def healthz(_: Request) -> Response:

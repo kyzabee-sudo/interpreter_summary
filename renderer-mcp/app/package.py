@@ -16,6 +16,7 @@ from .config import Config
 from .credits import normalize_credits
 from . import renderer as R
 from . import review as RV
+from . import visual_reuse as VR
 from .tts_cache import TTSCache, cache_key
 
 log = logging.getLogger("renderer-mcp.package")
@@ -80,6 +81,21 @@ class Package(BaseModel):
     nobreak: list[str] = Field(default_factory=list, description="Names that must never be split across caption lines (longest first).")
     pronunciations: dict[str, str] = Field(default_factory=dict, description="Word -> phonetic respelling for the voice, e.g. {'Asael': 'Ay-sul'}. Captions keep the normal spelling.")
     allow_repeated_images: bool = Field(default=False, description="Leave false. Only set true when Kyler has said the same picture really should repeat; otherwise a package that reuses one picture (e.g. the article title page) on many shots is rejected.")
+
+
+class VisualRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    image: str | None = None
+    quote: Quote | None = None
+    motion: Motion | None = None
+    extra_shots: list[Shot] = Field(default_factory=list, max_length=MAX_SHOTS_PER_ROW - 1)
+
+
+class VisualRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_job_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    rows: list[VisualRow] = Field(min_length=1, max_length=MAX_ROWS)
+    credits: str | None = None
 
 
 class PackageError(ValueError):
@@ -252,7 +268,7 @@ def _voice_id(v: str) -> str:
     raise PackageError(f"voice must be 'daniel' or an ElevenLabs voice_id, got {v!r}")
 
 
-def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dict:
+def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef], *, visual_only=False) -> dict:
     """Checks everything that can be checked before spending credits. Downloads images into a new job folder. Raises PackageError."""
     errs, warns = [], []
     if not pkg.title.strip() or len(pkg.title) > 70: errs.append("title: 1-70 characters")
@@ -269,11 +285,11 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
     except PackageError as e: errs.append(str(e)); voice = DANIEL
     if errs: raise PackageError("; ".join(errs))
 
-    tts = _tts_module(cfg); job_id = uuid.uuid4().hex; job = cfg.jobs_dir / job_id
+    tts = None if visual_only else _tts_module(cfg); job_id = uuid.uuid4().hex; job = cfg.jobs_dir / job_id
     cfg.jobs_dir.mkdir(parents=True, exist_ok=True); R.cleanup_old_jobs(cfg); job.mkdir()
     try:
         if pkg.pronunciations: (job / "rep_elevenlabs.json").write_text(json.dumps(pkg.pronunciations, ensure_ascii=False), encoding="utf-8")
-        rep, _ = tts.build_rep(str(job))
+        rep = tts.build_rep(str(job))[0] if tts else {}
         rows, total_chars, total_words, refs = [], 0, 0, {}
         for i, r in enumerate(pkg.rows, 1):
             p = f"row {i}: "
@@ -296,8 +312,8 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
             for q in [r.quote] + [s.quote for s in r.extra_shots]:
                 if q and (not q.text.strip() or len(q.text) > 320 or len(q.attribution) > 140 or len(q.heading or "") > 40):
                     errs.append(p + "quote: text 1-320, attribution <= 140, heading <= 40 characters")
-            spoken, use = tts.spoken(nar, rep)
-            chars = 0 if r.audio else len(spoken)
+            spoken, use = tts.spoken(nar, rep) if tts else (nar, {})
+            chars = 0 if visual_only or r.audio else len(spoken)
             total_chars += chars; total_words += len(nar.split())
             rows.append(dict(i=i, narration=nar, caption=cap, spoken=spoken, use=use, same=(r.caption is None or cap == nar), chars=chars, row=r))
             for ref in [r.image] + [s.image for s in r.extra_shots]:
@@ -364,6 +380,26 @@ def validate(cfg: Config, jobs: Jobs, pkg: Package, files: list[FileRef]) -> dic
         return dict(job=job, meta=meta, rows=rows, refs=refs, pkg=pkg)
     except Exception:
         shutil.rmtree(job, ignore_errors=True); raise
+
+
+def stage_visual_revision(cfg: Config, jobs: Jobs, revision: VisualRevision, files: list[FileRef]) -> dict:
+    source, assets = VR.load(cfg, jobs.store, revision.source_job_id)
+    if len(source["rows"]) != len(revision.rows):
+        raise PackageError("Provide one visual row for each original narration row; no audio or script edits are allowed.")
+    settings = dict(source["settings"])
+    if revision.credits is not None:
+        settings["credits"] = revision.credits
+    pkg = Package(**settings, slug=settings["title"] + "-visual-recut",
+                  rows=[Row(**old, **new.model_dump()) for old, new in zip(source["rows"], revision.rows)])
+    v = validate(cfg, jobs, pkg, files, visual_only=True)
+    try:
+        VR.restore(v["job"], assets)
+        v["visual_reuse"] = {"job_id": source["job_id"], "timing": source["timing"], "aac": source["aac"]}
+        v["meta"]["visual_source_job_id"] = source["job_id"]
+        return v
+    except Exception:
+        shutil.rmtree(v["job"], ignore_errors=True)
+        raise
 
 
 # ---------------------------------------------------------------- TTS
@@ -467,39 +503,46 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
     try:
         # ---- TTS (reuse cached narration when voice, model, settings, spoken text and neighbouring rows are unchanged) ----
         st.update(state="voice", progress=0.02); used = 0; rows = v["rows"]; hits = misses = 0
-        cache = TTSCache(jobs.store)
-        st.update(tts_cache_hits=0, tts_cache_misses=0)
-        for n, row in enumerate(rows):
-            i = row["i"]; mp3 = job / "tts" / f"r{i:02d}.mp3"
-            if row["row"].audio:
-                S = None
-            else:
-                prev = rows[n - 1]["spoken"] if n > 0 else None; nxt = rows[n + 1]["spoken"] if n + 1 < len(rows) else None
-                ck = row_cache_key(meta["voice"], row["spoken"], prev, nxt)
-                cached = cache.get(ck, mp3)
-                if cached is not None:
-                    chars, times = cached["characters"], [tuple(t) for t in cached["times"]]; hits += 1
-                    log.info("package job %s row %d: reused cached narration %s", meta["job_id"], i, ck[:12])
+        reuse = v.get("visual_reuse")
+        if reuse:
+            st.update(state="layout", progress=0.3, tts_chars_used=0, tts_cache_hits=0, tts_cache_misses=0)
+            required = VR.files_for(len(rows)) + [VR.LOCAL_AUDIO]
+            if not all((job / name).is_file() and (job / name).stat().st_size for name in required):
+                raise RuntimeError("Saved audio or alignment is missing; stopped without speech generation.")
+        else:
+            cache = TTSCache(jobs.store)
+            st.update(tts_cache_hits=0, tts_cache_misses=0)
+            for n, row in enumerate(rows):
+                i = row["i"]; mp3 = job / "tts" / f"r{i:02d}.mp3"
+                if row["row"].audio:
+                    S = None
                 else:
-                    misses += 1
-                    if not eleven_key: raise RuntimeError("The server has no ElevenLabs key configured.")
-                    jobs.budget(row["chars"])   # daily voice budget counts only newly synthesized characters
-                    audio, chars, times, cost = eleven_tts(eleven_key, meta["voice"], row["spoken"], prev, nxt)
-                    mp3.write_bytes(audio); used += cost
-                S = spoken_word_times(chars, times)
-                st.update(tts_chars_used=used, tts_cache_hits=hits, tts_cache_misses=misses)
-            dur = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(mp3)], text=True))
-            ct = caption_times(row, S, dur); words = row["caption"].split()
-            gc, gt = [], []
-            for w, (a, b) in zip(words, ct):
-                for ch in w: gc.append(ch); gt.append([a, b])
-                gc.append(" "); gt.append([b, b])
-            (job / "tts" / f"r{i:02d}.json").write_text(json.dumps({"text": row["caption"], "rep": {}, "sent": row["spoken"],
-                "voice": meta["voice"], "model": MODEL, "ts": {"graph_chars": gc[:-1], "graph_times": gt[:-1]}, "dur": dur}, ensure_ascii=False), encoding="utf-8")
-            if not row["row"].audio and cached is None:
-                cache.put(ck, mp3, {"characters": list(chars), "times": [list(t) for t in times], "dur": dur,
-                                   "sent": row["spoken"], "voice": meta["voice"], "model": MODEL})
-            st.update(rows_voiced=n + 1, progress=round(0.02 + 0.28 * (n + 1) / len(rows), 3))
+                    prev = rows[n - 1]["spoken"] if n > 0 else None; nxt = rows[n + 1]["spoken"] if n + 1 < len(rows) else None
+                    ck = row_cache_key(meta["voice"], row["spoken"], prev, nxt)
+                    cached = cache.get(ck, mp3)
+                    if cached is not None:
+                        chars, times = cached["characters"], [tuple(t) for t in cached["times"]]; hits += 1
+                        log.info("package job %s row %d: reused cached narration %s", meta["job_id"], i, ck[:12])
+                    else:
+                        misses += 1
+                        if not eleven_key: raise RuntimeError("The server has no ElevenLabs key configured.")
+                        jobs.budget(row["chars"])   # daily voice budget counts only newly synthesized characters
+                        audio, chars, times, cost = eleven_tts(eleven_key, meta["voice"], row["spoken"], prev, nxt)
+                        mp3.write_bytes(audio); used += cost
+                    S = spoken_word_times(chars, times)
+                    st.update(tts_chars_used=used, tts_cache_hits=hits, tts_cache_misses=misses)
+                dur = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(mp3)], text=True))
+                ct = caption_times(row, S, dur); words = row["caption"].split()
+                gc, gt = [], []
+                for w, (a, b) in zip(words, ct):
+                    for ch in w: gc.append(ch); gt.append([a, b])
+                    gc.append(" "); gt.append([b, b])
+                (job / "tts" / f"r{i:02d}.json").write_text(json.dumps({"text": row["caption"], "rep": {}, "sent": row["spoken"],
+                    "voice": meta["voice"], "model": MODEL, "ts": {"graph_chars": gc[:-1], "graph_times": gt[:-1]}, "dur": dur}, ensure_ascii=False), encoding="utf-8")
+                if not row["row"].audio and cached is None:
+                    cache.put(ck, mp3, {"characters": list(chars), "times": [list(t) for t in times], "dur": dur,
+                                       "sent": row["spoken"], "voice": meta["voice"], "model": MODEL})
+                st.update(rows_voiced=n + 1, progress=round(0.02 + 0.28 * (n + 1) / len(rows), 3))
         # ---- timeline dry run; pans that do not fit fall back to a zoom ----
         st.update(state="layout"); fallback = set(); out = job / "out"
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(job), "LANG": "C.UTF-8"}
@@ -514,10 +557,15 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
                 fallback.add(m.group(1)); meta["warnings"].append(f"{m.group(1)}: image not wide/tall enough for that pan, used zoom_in instead"); continue
             raise RuntimeError("layout failed: " + msg[0][:300])
         tl = json.loads((out / "timeline.json").read_text()) if (out / "timeline.json").exists() else {}
+        if reuse:
+            if VR.fingerprint(tl) != reuse["timing"]:
+                raise RuntimeError("Revised timeline differs from the original; stopped without speech generation.")
+            meta["visual_shots"] = [{k: shot[k] for k in ("label", "move", "source_type", "start", "end")}
+                                    for shot in tl["scenes"]]
         # ---- render ----
         st.update(state="rendering", progress=0.32, video_seconds=round(tl.get("total", 0), 1))
         nj = max(1, cfg.render_jobs)
-        p = subprocess.Popen([sys.executable, str(cfg.renderer_dir / "render.py"), str(proj), "--out", str(out), "--name", "video", "--jobs", str(nj)],
+        p = subprocess.Popen([sys.executable, str(cfg.renderer_dir / "render.py"), str(proj), "--out", str(out), "--name", "video", "--jobs", str(nj)] + (["--reuse-audio"] if reuse else []),
                              cwd=job, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
         lines = []; done = 0
         for line in p.stdout:
@@ -527,7 +575,14 @@ def run_job(cfg: Config, jobs: Jobs, v: dict, eleven_key: str):
         rc = p.wait(); (job / "render.log").write_text("\n".join(lines), encoding="utf-8")
         mp4 = out / "video.mp4"
         if rc != 0 or not mp4.exists(): raise RuntimeError("render failed: " + " | ".join(lines[-6:])[:400])
-        final = job / f"{meta['slug']}.mp4"; shutil.move(str(mp4), final); shutil.rmtree(out, ignore_errors=True)
+        if reuse and VR.audio_hash(mp4) != reuse["aac"]:
+            raise RuntimeError("Rendered narration does not match the original audio. Output discarded.")
+        final = job / f"{meta['slug']}.mp4"; shutil.move(str(mp4), final)
+        if cfg.visual_reuse_enabled:
+            mastered = job / VR.LOCAL_AUDIO if reuse else out / "narr.m4a"
+            meta["visual_reuse_available"] = VR.save(job, jobs.store, meta, pkg=v["pkg"], rows=rows,
+                                                      timeline=tl, final=final, mastered=mastered)
+        shutil.rmtree(out, ignore_errors=True)
         info = R._probe(final)
         meta.update(file=final.name, **info, render_seconds=round(time.time() - t0, 1), tts_chars_used=used,
                     tts_cache_hits=hits, tts_cache_misses=misses)
