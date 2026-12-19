@@ -15,18 +15,30 @@ or Secret Manager. The ordinary `deploy` operation is unchanged.
 2. Create the dedicated `renderer-mcp-smoke` service with a trusted placeholder
    that serves no workspace functions. Pin 100% of its regular traffic to that
    exact placeholder revision (not “latest”), with no tags and no secrets,
-   buckets, attached volumes, provider credentials, or ChatGPT app. Use a
-   Cloud Run URL reachable by the hosted runner; the tagged candidate
-   authenticates at the application layer. The placeholder must expose
-   nothing sensitive. If policy requires Cloud Run IAM authentication (rather
-   than application bearer authentication), do not weaken the policy:
-   provision a private runner and an approved authenticated invocation path
-   before using this proposed workflow.
+   buckets, attached volumes, provider credentials, or ChatGPT app. Record CPU
+   and memory limits from the working shared staging renderer as a reference,
+   then explicitly choose bounded limits for the placeholder. The smoke revision
+   inherits those limits; the workflow sets instance count and CPU allocation
+   mode, not CPU count or RAM. FFmpeg intermediates, both MP4s, and the reuse
+   archives use local filesystem space, which [counts against Cloud Run memory](https://docs.cloud.google.com/run/docs/container-contract#memory).
+   Do not assume the 512 MiB service default is sufficient. If the first run
+   restarts mid-render, check for memory-limit events before changing auth.
+
+   Verify that the project permits an invocation path from the hosted runner
+   to the tagged `run.app` URL. The harness expects a **renderer-generated 401**
+   without its application bearer and a successful authenticated call. A Cloud
+   Run IAM rejection is not that test. If the approved ingress/IAM policy does
+   not allow this application-authenticated path, do not loosen it; adapt and
+   test an approved infrastructure-authenticated invocation path first. The
+   placeholder must expose nothing sensitive.
 3. Give the **existing** staging deployer Cloud Run Developer on that
    **one new service** and Service Account User on the dedicated runtime
    account. Keep its already-scoped Artifact Registry Writer and existing
    restricted WIF identity. Do not add Google Cloud project-wide roles,
-   permanent service account keys, secret readers, or production roles.
+   permanent service account keys, secret readers, or production roles. Both
+   workflow modes use the same deploy identity, which can update both staging
+   services; the smoke target separation is enforced by the reviewed workflow,
+   not by separate IAM principals.
 4. Review and merge the workflow normally. Initially leave
    `RENDERER_VISUAL_SMOKE_ON_MAIN` unset. Run Actions →
    **Deploy isolated renderer staging** on `main` with operation
@@ -39,6 +51,10 @@ or Secret Manager. The ordinary `deploy` operation is unchanged.
    browser dispatch. Regular staging deploys still require action through
    the separate `deploy` mode. The main/environment/repo WIF restrictions
    and branch protections stay in place.
+6. For handoff acceptance, have a second named Foundation maintainer run the
+   approved test using their own account without Kyler or his PC. Confirm the
+   test tag is gone and the exact placeholder still serves 100% of untagged
+   traffic. This demonstrates operational handoff, not repository ownership transfer.
 
 ## What the run proves
 
