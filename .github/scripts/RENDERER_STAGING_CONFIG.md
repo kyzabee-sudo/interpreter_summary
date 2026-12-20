@@ -45,8 +45,12 @@ pins the unique `linux/amd64` image digest, including when the registry tag
 resolves to an OCI index with a build attestation. Cloud Run records that
 runnable digest on the revision. Only after the workflow checks the exact
 ready revision, image, URL, settings and unchanged bindings does it direct
-100% of traffic to LATEST. It checks both the desired LATEST
-policy and the effective revision afterward. After an approved rollout, an
+100% of traffic to that verified candidate by revision name. It does not
+use LATEST: after a zero-traffic deploy, `latestCreatedRevisionName` can
+name the new candidate while `latestReadyRevisionName` stays on an older
+revision, so following LATEST could send traffic to the wrong revision.
+The workflow then checks that 100% of traffic is serving on the candidate
+with no tags or split traffic. After an approved rollout, an
 operator can use read-only `renderer_status` to check Neon/High and a null
 maximum output token limit (Google’s default), without making a Gemini call. Do not make concurrent manual
 Cloud Run changes during this workflow: its GitHub concurrency group

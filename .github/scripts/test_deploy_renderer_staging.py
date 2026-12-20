@@ -17,6 +17,7 @@ RUN_ENV = dict(PROJECT=deploy.PROJECT, PROD_PROJECT=deploy.PROD_PROJECT, REGION=
                GITHUB_RUN_ID="559", GITHUB_RUN_ATTEMPT="2", TARGET_SHA="1" * 40)
 OLD = "renderer-mcp-stage-00014-s27"
 SMOKE = "renderer-mcp-stage-00016-qen"
+PREV_CI = "renderer-mcp-stage-ci-100-1"
 NEW = "renderer-mcp-stage-ci-559-2"
 
 ENV = [
@@ -37,11 +38,12 @@ def rev(name, env=ENV, image=IMAGE, ready=True):
     }}
 
 
-def svc(latest, serving, *, follows=False, env=ENV):
+def svc(latest, serving, *, follows=False, env=ENV, created=None):
+    created = latest if created is None else created
     return {"metadata": {"name": deploy.SERVICE},
             "spec": {"template": {"spec": spec(env)}, "traffic": [
                 {"percent": 100, "latestRevision": True} if follows else {"percent": 100, "revisionName": serving},
-            ]}, "status": {"latestReadyRevisionName": latest, "latestCreatedRevisionName": latest,
+            ]}, "status": {"latestReadyRevisionName": latest, "latestCreatedRevisionName": created,
                           "traffic": [{"percent": 100, "revisionName": serving}]}}
 
 
@@ -90,9 +92,12 @@ def passthrough_pin(image):
 
 
 class Routing(unittest.TestCase):
-    def simulate(self, *, before=None, candidate=None, staged=None, after=None, environ=None, image=IMAGE):
-        docs = [before or svc(SMOKE, OLD), rev(OLD), None, candidate or rev(NEW),
-                staged or svc(NEW, OLD), None, after or svc(NEW, NEW, follows=True)]
+    def simulate(self, *, before=None, previous=OLD, candidate=None, staged=None, after=None,
+                 environ=None, image=IMAGE):
+        # Model live Cloud Run: a zero-traffic candidate becomes latestCreated
+        # while latestReady can remain on an older revision.
+        docs = [before or svc(SMOKE, previous), rev(previous), None, candidate or rev(NEW),
+                staged or svc(SMOKE, previous, created=NEW), None, after or svc(SMOKE, NEW)]
         fake = patch.object(deploy, "cli", side_effect=docs)
         pin = patch.object(deploy, "pin_runnable_image", side_effect=passthrough_pin)
         with fake as cli, pin:
@@ -114,7 +119,9 @@ class Routing(unittest.TestCase):
                           "--revision-suffix", "ci-559-2", "--update-env-vars",
                           f"PUBLIC_BASE_URL={deploy.PUBLIC_BASE_URL},VISUAL_REUSE_ENABLED=0",
                           "--no-traffic", "--quiet"])
-        self.assertEqual(commands[5], ["services", "update-traffic", deploy.SERVICE, "--to-latest", "--quiet"])
+        self.assertEqual(commands[5],
+                         ["services", "update-traffic", deploy.SERVICE, "--to-revisions", f"{NEW}=100", "--quiet"])
+        self.assertNotIn("--to-latest", commands[5])
         self.assertNotIn("fixture-key", str(commands))
 
     def test_nonsecret_allowlist_and_defaults(self):
@@ -206,10 +213,58 @@ class Routing(unittest.TestCase):
         self.assertEqual(deploy.runtime(template, deploy.requested({}))[2],
                          deploy.runtime(served, deploy.requested({}))[2])
 
-    def test_postcheck_requires_latest_traffic_policy(self):
-        error, calls = self.simulate(after=svc(NEW, NEW))
-        self.assertIn("100% LATEST", error)
-        self.assertIn("--to-latest", calls[5])
+    def test_stale_latest_ready_promotes_verified_candidate_by_name(self):
+        # First deploy: traffic pinned to 00014-s27, latestReady stuck on 00016-qen.
+        error, commands = self.simulate(
+            before=svc(SMOKE, OLD),
+            staged=svc(SMOKE, OLD, created=NEW),
+            after=svc(SMOKE, NEW),
+        )
+        self.assertEqual(error, "")
+        self.assertEqual(commands[5],
+                         ["services", "update-traffic", deploy.SERVICE, "--to-revisions", f"{NEW}=100", "--quiet"])
+        self.assertNotIn("--to-latest", str(commands))
+
+    def test_subsequent_deploy_promotes_new_ci_revision_by_name(self):
+        error, commands = self.simulate(
+            previous=PREV_CI,
+            before=svc(SMOKE, PREV_CI),
+            staged=svc(SMOKE, PREV_CI, created=NEW),
+            after=svc(SMOKE, NEW),
+        )
+        self.assertEqual(error, "")
+        self.assertEqual(commands[1], ["revisions", "describe", PREV_CI, "--format=json"])
+        self.assertEqual(commands[5],
+                         ["services", "update-traffic", deploy.SERVICE, "--to-revisions", f"{NEW}=100", "--quiet"])
+        self.assertNotIn("--to-latest", str(commands))
+
+    def test_created_revision_race_or_moved_traffic_never_promotes(self):
+        newer = "renderer-mcp-stage-other-run"
+        for staged in [svc(NEW, OLD, created=newer), svc(SMOKE, SMOKE, created=NEW)]:
+            with self.subTest(staged=staged):
+                error, calls = self.simulate(staged=staged)
+                self.assertIn("Staging changed while verifying", error)
+                self.assertFalse(any("update-traffic" in call for call in calls))
+
+    def test_postcheck_requires_full_traffic_on_candidate(self):
+        error, calls = self.simulate(after=svc(SMOKE, OLD))
+        self.assertIn("100% traffic", error)
+        self.assertEqual(calls[5],
+                         ["services", "update-traffic", deploy.SERVICE, "--to-revisions", f"{NEW}=100", "--quiet"])
+        split = svc(SMOKE, NEW)
+        split["status"]["traffic"] = [
+            {"percent": 50, "revisionName": NEW},
+            {"percent": 50, "revisionName": OLD},
+        ]
+        error, calls = self.simulate(after=split)
+        self.assertIn("split or tagged", error)
+        tagged = svc(SMOKE, NEW)
+        tagged["spec"]["traffic"] = [
+            {"percent": 100, "revisionName": NEW},
+            {"tag": "smoke", "revisionName": SMOKE},
+        ]
+        error, calls = self.simulate(after=tagged)
+        self.assertIn("split or tagged", error)
 
     def test_cli_never_reports_raw_environment_or_run_response(self):
         from subprocess import CalledProcessError
@@ -236,13 +291,13 @@ class DigestPinning(unittest.TestCase):
         raw = encoded(image_doc())
         image = deploy.IMAGE_REPO + "@" + digest_of(raw)
         docs = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=image),
-                svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+                svc(SMOKE, OLD, created=NEW), None, svc(SMOKE, NEW)]
         with patch.object(deploy, "raw_manifest", side_effect=self.store_for({image: raw})), \
              patch.object(deploy, "cli", side_effect=docs) as cli:
             self.assertEqual(deploy.deploy(RUN_ENV, image), NEW)
         self.assertEqual(cli.call_args_list[2].args[0][4], image)
         mismatched = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=IMAGE),
-                      svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+                      svc(SMOKE, OLD, created=NEW), None, svc(SMOKE, NEW)]
         with patch.object(deploy, "raw_manifest", side_effect=self.store_for({image: raw})), \
              patch.object(deploy, "cli", side_effect=mismatched) as cli:
             with self.assertRaises(deploy.Rejected) as exc:
@@ -266,12 +321,14 @@ class DigestPinning(unittest.TestCase):
         reviewed = deploy.IMAGE_REPO + "@" + digest_of(index)
         store = {reviewed: index, amd64_image: child}
         docs = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=amd64_image),
-                svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+                svc(SMOKE, OLD, created=NEW), None, svc(SMOKE, NEW)]
         with patch.object(deploy, "raw_manifest", side_effect=self.store_for(store)), \
              patch.object(deploy, "cli", side_effect=docs) as cli:
             self.assertEqual(deploy.deploy(RUN_ENV, reviewed), NEW)
         self.assertEqual(cli.call_args_list[2].args[0][4], amd64_image)
-        self.assertIn("--to-latest", cli.call_args_list[5].args[0])
+        self.assertEqual(cli.call_args_list[5].args[0],
+                         ["services", "update-traffic", deploy.SERVICE, "--to-revisions", f"{NEW}=100", "--quiet"])
+        self.assertNotIn("--to-latest", cli.call_args_list[5].args[0])
 
     def test_resolved_or_mismatched_candidate_digest_never_promotes(self):
         child = encoded(image_doc())
@@ -282,7 +339,7 @@ class DigestPinning(unittest.TestCase):
         for candidate_image in (reviewed, deploy.IMAGE_REPO + "@" + OTHER_DIGEST, IMAGE):
             with self.subTest(candidate_image=candidate_image):
                 docs = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=candidate_image),
-                        svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+                        svc(SMOKE, OLD, created=NEW), None, svc(SMOKE, NEW)]
                 with patch.object(deploy, "raw_manifest", side_effect=self.store_for(store)), \
                      patch.object(deploy, "cli", side_effect=docs) as cli:
                     with self.assertRaises(deploy.Rejected) as exc:
