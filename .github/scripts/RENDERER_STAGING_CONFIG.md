@@ -40,9 +40,12 @@ unmanaged drift needs one-time staging admin review; the workflow never
 copies or overwrites those bindings to get a deploy through. Use the existing
 Google Cloud admin process for changes to secrets.
 
-The new image is deployed by digest at zero traffic. Only after the workflow
-checks the exact ready revision, image, URL, settings and unchanged bindings
-does it direct 100% of traffic to LATEST. It checks both the desired LATEST
+The new image is deployed by digest at zero traffic. After push, the workflow
+pins the unique `linux/amd64` image digest, including when the registry tag
+resolves to an OCI index with a build attestation. Cloud Run records that
+runnable digest on the revision. Only after the workflow checks the exact
+ready revision, image, URL, settings and unchanged bindings does it direct
+100% of traffic to LATEST. It checks both the desired LATEST
 policy and the effective revision afterward. After an approved rollout, an
 operator can use read-only `renderer_status` to check Neon/High and a null
 maximum output token limit (Google’s default), without making a Gemini call. Do not make concurrent manual

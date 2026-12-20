@@ -1,4 +1,5 @@
 """Deploy a reviewed image and an allowlisted config to the existing staging service."""
+import hashlib
 import json
 from decimal import Decimal
 import os
@@ -12,6 +13,16 @@ PROD_PROJECT = "boxwood-veld-512615-p5"
 REGION = "us-central1"
 SERVICE = "renderer-mcp-stage"
 IMAGE_REPO = f"{REGION}-docker.pkg.dev/{PROJECT}/renderer-staging/renderer"
+PINNED_IMAGE = re.compile(re.escape(IMAGE_REPO) + r"@sha256:[0-9a-f]{64}")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+INDEX_MEDIA_TYPES = {
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+}
+MANIFEST_MEDIA_TYPES = {
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+}
 PUBLIC_BASE_URL = "https://renderer-mcp-stage-590702571129.us-central1.run.app"
 FLAGS = {
     "VISUAL_REUSE_ENABLED": ("0", "1"),
@@ -80,6 +91,90 @@ def validate(environ):
          and re.fullmatch(r"[0-9a-f]{40}", environ.get("TARGET_SHA", "")),
          "Missing or invalid run or reviewed image identifier.")
     return requested(environ), f"ci-{run}-{attempt}"
+
+
+def pinned_image(image):
+    need(PINNED_IMAGE.fullmatch(image or ""), "Refusing an unpinned or non-staging image.")
+    return image
+
+
+def content_digest(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def raw_manifest(image):
+    pinned_image(image)
+    try:
+        result = subprocess.run(
+            ["docker", "buildx", "imagetools", "inspect", "--raw", image],
+            check=True, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        # Registry inspect output can include auth or response details.
+        raise Rejected("Read staging image digest failed. Inspect the staging Artifact Registry image.") from None
+    need(result.stdout, "Read staging image digest failed. Inspect the staging Artifact Registry image.")
+    return result.stdout
+
+
+def parse_manifest(raw, expected_digest):
+    need(isinstance(raw, (bytes, bytearray)) and raw, "Staging image manifest is missing.")
+    need(content_digest(raw) == expected_digest, "Staging image manifest does not match the reviewed digest.")
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        raise Rejected("Staging image manifest is not valid JSON.") from None
+    need(isinstance(doc, dict), "Staging image manifest is not an object.")
+    return doc
+
+
+def image_manifest(doc):
+    media = doc.get("mediaType")
+    need(media in (None, *MANIFEST_MEDIA_TYPES) and isinstance(doc.get("config"), dict)
+         and isinstance(doc.get("layers"), list) and "manifests" not in doc,
+         "Staging image digest is not a runnable image manifest.")
+    return doc
+
+
+def attestation_descriptor(item):
+    annotations = item.get("annotations") or {}
+    platform = item.get("platform") or {}
+    return (annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+            or (platform.get("os"), platform.get("architecture")) == ("unknown", "unknown"))
+
+
+def linux_amd64_digest(doc):
+    media = doc.get("mediaType")
+    need(media in (None, *INDEX_MEDIA_TYPES) and isinstance(doc.get("manifests"), list) and doc["manifests"],
+         "Staging image index is missing manifests.")
+    found = []
+    for item in doc["manifests"]:
+        need(isinstance(item, dict), "Staging image index contains an invalid descriptor.")
+        digest = item.get("digest", "")
+        need(DIGEST.fullmatch(digest), "Staging image index contains an unpinned digest.")
+        if attestation_descriptor(item):
+            continue
+        need(item.get("mediaType") in MANIFEST_MEDIA_TYPES,
+             "Staging image index contains an unexpected manifest type.")
+        platform = item.get("platform") or {}
+        if platform.get("os") == "linux" and platform.get("architecture") == "amd64":
+            found.append(digest)
+    need(len(found) == 1, "Staging image index must contain exactly one linux/amd64 image.")
+    return found[0]
+
+
+def pin_runnable_image(image, fetch=None):
+    """Return the unique linux/amd64 image digest Cloud Run will record."""
+    pinned_image(image)
+    fetch = raw_manifest if fetch is None else fetch
+    digest = image.split("@", 1)[1]
+    doc = parse_manifest(fetch(image), digest)
+    if isinstance(doc.get("manifests"), list):
+        child = linux_amd64_digest(doc)
+        pinned = f"{IMAGE_REPO}@{child}"
+        image_manifest(parse_manifest(fetch(pinned), child))
+        return pinned
+    image_manifest(doc)
+    return image
 
 
 def cli(args, label, *, read=False):
@@ -182,8 +277,7 @@ def verify_candidate(doc, name, image, entries, baseline):
 
 def deploy(environ, image):
     entries, suffix = validate(environ)
-    need(re.fullmatch(re.escape(IMAGE_REPO) + r"@sha256:[0-9a-f]{64}", image),
-         "Refusing an unpinned or non-staging image.")
+    image = pin_runnable_image(image)
     candidate = f"{SERVICE}-{suffix}"
     before = service()
     previous = traffic_target(before)

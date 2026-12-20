@@ -113,4 +113,5 @@ jobs:
           DIGEST="$(gcloud artifacts docker images describe "$IMAGE_TAG" --project "$PROJECT" --format='value(image_summary.digest)')"
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf '### Staging image digest\n\n`%s`\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          # Pin the unique linux/amd64 digest Cloud Run records; a tag may resolve to an OCI index.
           python3 .github/scripts/deploy_renderer_staging.py "$IMAGE@$DIGEST"
