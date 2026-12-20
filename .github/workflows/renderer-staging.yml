@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 15
     environment: renderer-staging
     permissions:
+      contents: read
       id-token: write
     env:
       PROJECT: ${{ vars.RENDERER_STAGING_PROJECT }}
@@ -68,15 +69,23 @@ jobs:
       TARGET_SHA: ${{ inputs.renderer_sha }}
       SERVICE: renderer-mcp-stage
       REPOSITORY: renderer-staging
+      # Absent visual reuse means off; other absent settings are preserved.
+      VISUAL_REUSE_ENABLED: ${{ vars.VISUAL_REUSE_ENABLED }}
+      SCRIPT_DRAFT_ENABLED: ${{ vars.SCRIPT_DRAFT_ENABLED }}
+      SCRIPT_REASONING_EFFORT: ${{ vars.SCRIPT_REASONING_EFFORT }}
+      SCRIPT_USE_PROVIDER_OUTPUT_LIMIT: ${{ vars.SCRIPT_USE_PROVIDER_OUTPUT_LIMIT }}
     steps:
-      - name: Enforce isolated target
+      # Use deploy controls from protected main, not from the candidate image source.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Enforce the isolated target and validate config and routing logic
         run: |
           set -euo pipefail
-          [[ "$PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]
-          [[ "$PROD_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]
-          [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]
-          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$PROJECT" != "$PROD_PROJECT"
+          python3 .github/scripts/deploy_renderer_staging.py --validate
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .github/scripts -p 'test_deploy_renderer_staging.py'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: renderer-image
@@ -95,7 +104,6 @@ jobs:
       - name: Update only the existing staging service
         run: |
           set -euo pipefail
-          gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(metadata.name)' | grep -Fx "$SERVICE"
           HOST="$REGION-docker.pkg.dev"
           IMAGE="$HOST/$PROJECT/$REPOSITORY/renderer"
           IMAGE_TAG="$IMAGE:$TARGET_SHA"
@@ -105,5 +113,4 @@ jobs:
           DIGEST="$(gcloud artifacts docker images describe "$IMAGE_TAG" --project "$PROJECT" --format='value(image_summary.digest)')"
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf '### Staging image digest\n\n`%s`\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
-          gcloud run services update "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$IMAGE@$DIGEST" --quiet
-          gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='yaml(status.latestReadyRevisionName,status.url,status.traffic)'
+          python3 .github/scripts/deploy_renderer_staging.py "$IMAGE@$DIGEST"
