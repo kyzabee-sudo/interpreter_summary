@@ -191,10 +191,6 @@ def cli(args, label, *, read=False):
         raise Rejected(f"{label} failed. Inspect the staging Cloud Run operation.") from None
 
 
-def ready_revision(doc):
-    return doc.get("status", {}).get("latestReadyRevisionName")
-
-
 def service():
     result = cli(["services", "describe", SERVICE, "--format=json"], "Read staging service", read=True)
     need(result.get("metadata", {}).get("name") == SERVICE, "Cloud Run returned the wrong service.")
@@ -292,16 +288,16 @@ def deploy(environ, image):
          "--update-env-vars", updates, "--no-traffic", "--quiet"], "Create zero-traffic staging revision")
     verify_candidate(revision(candidate), candidate, image, entries, baseline)
     staged = service()
-    need(ready_revision(staged) == candidate
-         and staged.get("status", {}).get("latestCreatedRevisionName") == candidate
+    # latestReadyRevisionName can stay on an older revision after a zero-traffic
+    # deploy. Promote the verified candidate by name; never follow LATEST.
+    need(staged.get("status", {}).get("latestCreatedRevisionName") == candidate
          and traffic_target(staged) == previous,
          "Staging changed while verifying the revision. Traffic was not promoted by this run.")
-    cli(["services", "update-traffic", SERVICE, "--to-latest", "--quiet"], "Promote staging traffic to latest")
+    cli(["services", "update-traffic", SERVICE, "--to-revisions", f"{candidate}=100", "--quiet"],
+        "Promote staging traffic to the verified candidate")
     after = service()
-    need(ready_revision(after) == candidate and traffic_target(after) == candidate
-         and any(r.get("latestRevision") and r.get("percent") == 100
-                 for r in after.get("spec", {}).get("traffic", [])),
-         "Could not verify 100% LATEST traffic on this candidate. Check staging immediately.")
+    need(traffic_target(after) == candidate,
+         "Could not verify 100% traffic on this candidate. Check staging immediately.")
     return candidate
 
 
@@ -313,7 +309,7 @@ def main(argv):
             return 0
         need(len(argv) == 1, "Expected one staging image by digest.")
         name = deploy(os.environ, argv[0])
-        message = f"Staging is serving 100% LATEST on verified revision {name}."
+        message = f"Staging is serving 100% on verified revision {name}."
         print(message)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
             out.write(f"\n{message}\n")
