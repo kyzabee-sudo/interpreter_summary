@@ -63,3 +63,7 @@ docker run --rm -p 3000:3000 -e MCP_AUTH_TOKEN=... -e PUBLIC_BASE_URL=http://loc
 ## Notes / limits
 - Job files live in `JOBS_DIR` (ephemeral container disk). On hosts that scale to zero or run several instances, a download link only works while the same instance is alive: pin to **1 instance** and don't scale to zero during use (or add object storage later).
 - Step 2 is built (see DEPLOY.md). Originally planned as: `render_package(...)` accepting a *validated* render package (schema-checked JSON + images, with the ChatGPT `openai/fileParams` file-input mechanism https://developers.openai.com/plugins/reference), and Daniel via the server-side ElevenLabs key.
+
+### Image notes and captions
+
+Narration captions use the lower position by default. Put image identification and illustrative-image caveats in optional `image_note` fields on rows or extra shots. They appear under “Image notes for the video description” in the approval script, never as on-screen notes. Keep any required credit/licence information in the end-card credits and include it in the publish description where needed. Deliberate quote-card text, the logo, and the outro remain unchanged.

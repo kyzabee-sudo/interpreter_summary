@@ -64,8 +64,7 @@ Outputs in `<outdir>`: `<output_name>.mp4`, `<output_name> - caption.txt` (post 
 
 - A scene starts at its row start, or `lead_in` (0.12 s) before the first word of `at` in that row; it ends where the next one starts.
   The last scene ends 0.4 s after the last word; the 3 s end card follows.
-- `source.type`: `cover` (full-bleed 9:16 cover crop; optional `cx`,`cy`,`box`), `cover_label` (cover + a small label pill,
-  `label`, `label_y`), `hpan` / `vpan` (scaled to frame height/width so there is room to pan), or a card key
+- `source.type`: `cover` (full-bleed 9:16 cover crop; optional `cx`,`cy`,`box`), `cover_label` (legacy alias for `cover`; its old label is no longer drawn), `hpan` / `vpan` (scaled to frame height/width so there is room to pan), or a card key
   (dark-teal large-type quote/excerpt card). Dark teal is only for cards and the end card.
 - `move`: `zoom_in`, `zoom_out` (0.012/s), `text_zoom` (0.006/s, cards), `static`, `pan_left|right|up|down` (24 px/s on the
   1350-wide working canvas ≈ 19 px/s output). Exactly one move per shot, linear, no easing; the renderer refuses any
@@ -102,3 +101,5 @@ are unchanged). Key: `ELEVENLABS_API_KEY` in the environment or `tools/video/.en
 
 Credits ≈ 1 per character sent (previous/next context is not billed). `render.py --audio-only` re-masters narration and
 re-muxes onto an existing `video_silent.mp4` without re-rendering frames.
+
+The narration caption box is centered at y=1347 in the 1080×1920 default layout. Image-note labels do not render; older `cover_label` sources are treated as ordinary full-bleed covers with the same crop. Editorial image notes belong in the accompanying script.

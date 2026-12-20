@@ -43,6 +43,6 @@ Every row except the last needs its own picture. The article title page, abstrac
 | Post Caption | `post_caption` |
 | Script title, without the `: Video Script` suffix (or the older `: Lay Academic Script`) | `title` (70 characters or fewer) |
 
-Image credits from the script's Image Sources section go in `credits`. A phonetic spelling that the narration column gives for a name can go in `pronunciations` (`{"Name": "respelling"}`); captions keep the normal spelling. The last Video Script row already points viewers at interpreterfoundation.org, which is also the renderer's default `end_card_url`.
+Image credits from the script's Image Sources section go in `credits`. Keep image identifications and caveats (e.g. “context image, not the quoted manuscript”) in the script’s Image Notes column or Image Sources section. Copy the applicable note to `rows[].image_note` or `rows[].extra_shots[].image_note` so it appears in the approval script for the video description. Do not burn these notes into the artwork, captions, or quote cards. Keep source and licence credits on the end card as before. A phonetic spelling that the narration column gives for a name can go in `pronunciations` (`{"Name": "respelling"}`); captions keep the normal spelling. The last Video Script row already points viewers at interpreterfoundation.org, which is also the renderer's default `end_card_url`.
 
 The tool schema and limits are in [renderer-mcp/DEPLOY.md](../renderer-mcp/DEPLOY.md) (Step 3).

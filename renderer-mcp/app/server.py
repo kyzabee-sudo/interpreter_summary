@@ -170,7 +170,8 @@ def build_app(cfg: Config):
     @mcp.tool(title="Parse a Video Script", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def parse_lay_script(markdown: str) -> dict[str, Any]:
         """Step 2. Paste the full Video Script (title line, script table, Post Caption, Image Sources). Older scripts titled 'Lay Academic Script' work too. Returns the title, post_caption, credits and
-        one package row per table row (narration, caption only when it differs), plus each row's image cue and any `image_files` named in it. Nothing is
+        one package row per table row (narration, caption only when it differs), plus each row's image cue and any `image_files` named in it. Optional Image Notes and the Image Sources section
+        are retained for the script/description, not rendered. Nothing is
         rendered or voiced. Image cues are NOT pictures: you must find a real, different picture for every row (search_images, or files the user attached)
         and put it in rows[].image. The warnings flag the article title page used on any row except the last."""
         if len(markdown) > 60000: raise ValueError("script too long")
@@ -191,7 +192,8 @@ def build_app(cfg: Config):
 
     _pkg_hint = ("`package.rows` are the script rows in order; each row has `narration` (what Daniel says), an `image` (https URL, 'file:<file_name>' / 'file:<index>' "
                  "for an image attached in `files`, or a small data: URI) or a `quote` card, an optional `motion`, optional `extra_shots` that start at a phrase of the row, "
-                 "and optional `caption` if the on-screen text differs. Use a different picture on almost every shot: a package that repeats one picture (such as the article "
+                 "and optional `caption` if the on-screen text differs. Put image identification and caveats in `image_note` on the row or shot; "
+                 "it appears in the approval script only, not in the video. Use a different picture on almost every shot: a package that repeats one picture (such as the article "
                  "title page) on most shots is rejected.")
 
     @mcp.tool(title="Stage a reel package for approval", meta={"openai/fileParams": ["files"], "openai/toolInvocation/invoking": "Checking the package…",
@@ -216,6 +218,7 @@ def build_app(cfg: Config):
         async def stage_visual_revision(revision: P.VisualRevision, files: list[P.FileRef] | None = None) -> list:
             """Provide a completed job ID from this renderer environment and one revised visual row per original narration row.
             Ordinary image, quote, motion and phrase-cued extra shots are supported; no custom animations.
+            Put image notes in `image_note` on the row or shot for the approval script only.
             Existing script, mastered audio and exact caption timing are locked. A legacy job without the private reuse archive
             cannot be rerendered this way; no automatic fallback, voice generation or charges. Show the picture sheet to the user;
             once approved, call start_render with the staged job ID and script_approved=true."""

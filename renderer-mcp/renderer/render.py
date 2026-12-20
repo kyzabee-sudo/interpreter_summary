@@ -26,7 +26,7 @@ W, H, FPS = 1080, 1920, 30
 BW, BH = 1350, 2400            # working canvas (frames are resized down to W x H)
 
 DEFAULTS = dict(
-    gap=0.12, crossfade=0.35, caption_y=1275, end_hold=0.4, endcard=3.0,
+    gap=0.12, crossfade=0.35, caption_y=1347, end_hold=0.4, endcard=3.0,
     zoom_rate=0.012, text_zoom_rate=0.006, pan_speed=24,
     crf=20, preset='medium',
     brand=[16, 52, 57], brand_top=[22, 66, 72], brand_bot=[8, 26, 30], brand_deep=[8, 28, 32],
@@ -212,26 +212,14 @@ class Project:
         y += 40
         for ln in LA: d.text((BW / 2, y), ln, font=fa, fill=tup(c['ink_dim']), anchor='ma'); y += 64
         return bg
-    def noted(self, bg, a, y=360):
-        d = ImageDraw.Draw(bg); f = mont(48, 'Bold')
-        for ln in self.wrap(d, a, f, BW - 260):
-            tw = d.textlength(ln, font=f)
-            d.rounded_rectangle((BW / 2 - tw / 2 - 28, y - 12, BW / 2 + tw / 2 + 28, y + 62), radius=16,
-                                fill=tup(self.c['brand_deep']), outline=(186, 210, 208), width=2)
-            d.text((BW / 2, y + 25), ln, font=f, fill='white', anchor='mm'); y += 88
-        return bg
-
     def make_source(self, src):
         """src: {"type": "cover"|"cover_label"|"hpan"|"vpan"|"quote"|"card", ...}"""
         if isinstance(src, str): src = {'type': 'card', 'card': src}
         t = src['type']
         if t == 'card':
             card = dict(self.cards[src['card']]); card.setdefault('type', 'quote'); return self.make_source(card)
-        if t == 'cover':
+        if t in ('cover', 'cover_label'):  # legacy projects may still carry an image-note label
             return self.cover_base(self.img(src['image']), src.get('cx', .5), src.get('cy', .5), src.get('box'))
-        if t == 'cover_label':
-            return self.noted(self.cover_base(self.img(src['image']), src.get('cx', .5), src.get('cy', .5), src.get('box')),
-                              src['label'], y=src.get('label_y', 360))
         if t == 'hpan': return self.hpan_base(self.img(src['image']))
         if t == 'vpan': return self.vpan_base(self.img(src['image']))
         if t == 'quote': return self.qcard(src['text'], src.get('attr', ''), src.get('head'))

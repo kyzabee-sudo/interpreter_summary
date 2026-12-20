@@ -53,6 +53,7 @@ class Quote(BaseModel):
 
 
 class Shot(BaseModel):
+    image_note: str | None = Field(default=None, max_length=500, description="Optional image identification, context or caveat for the approval script and description only; never shown in video.")
     at: str = Field(description="Phrase copied from this row's on-screen caption text; the shot starts just before it.")
     image: str | None = Field(default=None, description="Image reference (same forms as Row.image). Give image or quote.")
     quote: Quote | None = Field(default=None, description="Show a quote card instead of an image.")
@@ -60,6 +61,7 @@ class Shot(BaseModel):
 
 
 class Row(BaseModel):
+    image_note: str | None = Field(default=None, max_length=500, description="Optional main-image identification, context or caveat for the approval script and description only; never shown in video.")
     narration: str = Field(description="What the voice says for this row (one or two sentences).")
     caption: str | None = Field(default=None, description="On-screen caption text if it differs from the narration (e.g. '1803' vs 'eighteen oh three'). Normally omit.")
     image: str | None = Field(default=None, description="Main image: an https:// URL, 'file:<file_name>' or 'file:<index>' for a file in `files`, or a small data:image/...;base64 URI. Required unless `quote` is given.")
@@ -85,6 +87,7 @@ class Package(BaseModel):
 
 class VisualRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    image_note: str | None = Field(default=None, max_length=500, description="Optional note for the replacement image, kept in the approval script only.")
     image: str | None = None
     quote: Quote | None = None
     motion: Motion | None = None

@@ -31,14 +31,18 @@ def parse_lay_script(markdown: str) -> dict:
         if header is None: header = [x.lower() for x in c]; continue
         rec = dict(zip(header, c + [""] * (len(header) - len(c))))
         get = lambda k: next((v for kk, v in rec.items() if k in kk), "")
-        nar, cap, img = get("narration") or get("text"), get("caption"), get("image")
+        nar, cap = get("narration") or get("text"), get("caption")
+        img = next((v for k, v in rec.items() if "image" in k and "note" not in k), "")
+        image_note = next((v for k, v in rec.items() if "image" in k and "note" in k), "")
         cap = re.sub(r"\s*//\s*", " ", re.sub(r"\s+/\s+", " ", cap)).strip()
         files = _FILE.findall(img)
         rows.append(dict(narration=nar, caption=cap if cap and cap.split() != nar.split() else None, image_cue=img, image_files=files,
                          needs_image=True, title_page_cue=bool(TITLE_PAGE.search(img) or any(TITLE_PAGE.search(f) for f in files))))
+        if image_note: rows[-1]['image_note'] = image_note
     pc = re.search(r"##\s*Post Caption\s*\n+(.+)", text)
     post_caption = pc.group(1).strip() if pc else None
-    src = text.split("## Image Sources", 1)[1] if "## Image Sources" in text else ""
+    source_section = re.search(r"^##[ \t]+Image Sources[ \t]*$([\s\S]*?)(?=^#{1,2}[ \t]|\Z)", text, re.M)
+    src = source_section.group(1).strip() if source_section else ""
     credits = []
     for ln in src.split("\n"):
         mm = re.search(r"Credit:\s*(.+?)\.?\s*$", ln)
@@ -57,7 +61,7 @@ def parse_lay_script(markdown: str) -> dict:
     if dup: warnings.append(f"identical image cues on several rows: {dup[:3]}")
     words = sum(len(r["narration"].split()) for r in rows)
     if rows and not 230 <= words <= 300: warnings.append(f"{words} narration words; the target for a 90-120 s reel is 230-300")
-    return dict(title=title[:70], post_caption=post_caption, rows=rows, credits="; ".join(credits)[:320], words=words, warnings=warnings,
+    return dict(title=title[:70], post_caption=post_caption, rows=rows, image_sources=src, credits="; ".join(credits)[:320], words=words, warnings=warnings,
                 next_step="Find a real picture for every row (search_images, or files the user attached), put it in rows[].image, then call stage_package.")
 
 
@@ -66,13 +70,19 @@ def handout_markdown(meta: dict, rows: list[dict], refs: dict) -> str:
     esc = lambda t: (t or "").replace("|", "\\|").replace("\n", " ")
     lines = [f"# {meta['title']}: script for approval", "", f"{meta['words']} words, {meta['rows']} rows, about {meta['tts_chars']} voice characters.", "",
              "| # | Narration (spoken) | On-screen caption | Picture(s) |", "| --- | --- | --- | --- |"]
+    notes = []
     for row in rows:
         r = row["row"]; shots = []
         for k, (at, what) in enumerate([(None, r.quote or r.image)] + [(s.at, s.quote or s.image) for s in r.extra_shots], 1):
             if hasattr(what, "text"): label = f"quote card: “{what.text[:50]}…”"
             else: label = f"{refs[what.strip()]['name']} ← {what.strip()[:70]}"
             shots.append(f"{k}. {label}" + (f" (from “{at}”)" if at else ""))
+        for k, note in enumerate([r.image_note] + [s.image_note for s in r.extra_shots], 1):
+            if note and note.strip():
+                notes.append(f"- Row {row['i']}, shot {k}: {" ".join(note.split())}")
         lines.append(f"| {row['i']} | {esc(row['narration'])} | {esc(row['caption'] if row['caption'] != row['narration'] else '')} | {esc('; '.join(shots))} |")
+    if notes:
+        lines += ["", "## Image notes for the video description (optional; not on screen)", "", *notes]
     if meta.get("warnings"): lines += ["", "Warnings: " + "; ".join(meta["warnings"])]
     return "\n".join(lines)
 
