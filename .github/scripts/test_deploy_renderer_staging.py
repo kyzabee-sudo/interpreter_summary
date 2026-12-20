@@ -1,11 +1,17 @@
 """Staging routing and configuration regression tests; no Cloud Run access."""
 import copy
+import hashlib
+import json
 import unittest
 from unittest.mock import patch
 
 import deploy_renderer_staging as deploy
 
 IMAGE = deploy.IMAGE_REPO + "@sha256:" + "0" * 64
+AMD64_DIGEST = "sha256:" + "a" * 64
+ATTEST_DIGEST = "sha256:" + "b" * 64
+OTHER_DIGEST = "sha256:" + "c" * 64
+AMD64_IMAGE = deploy.IMAGE_REPO + "@" + AMD64_DIGEST
 RUN_ENV = dict(PROJECT=deploy.PROJECT, PROD_PROJECT=deploy.PROD_PROJECT, REGION=deploy.REGION,
                SERVICE=deploy.SERVICE, REPOSITORY="renderer-staging", GITHUB_REF="refs/heads/main",
                GITHUB_RUN_ID="559", GITHUB_RUN_ATTEMPT="2", TARGET_SHA="1" * 40)
@@ -39,12 +45,57 @@ def svc(latest, serving, *, follows=False, env=ENV):
                           "traffic": [{"percent": 100, "revisionName": serving}]}}
 
 
+def encoded(doc):
+    return json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()
+
+
+def digest_of(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def image_doc():
+    return {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json",
+                   "digest": "sha256:" + "d" * 64, "size": 1},
+        "layers": [],
+    }
+
+
+def index_doc(amd64_digest, *, extra=None, attest=True):
+    manifests = [{
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": amd64_digest,
+        "size": 1,
+        "platform": {"architecture": "amd64", "os": "linux"},
+    }]
+    if attest:
+        manifests.append({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": ATTEST_DIGEST,
+            "size": 1,
+            "platform": {"architecture": "unknown", "os": "unknown"},
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+                            "vnd.docker.reference.digest": amd64_digest},
+        })
+    if extra:
+        manifests.extend(extra)
+    return {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": manifests}
+
+
+def passthrough_pin(image):
+    return deploy.pinned_image(image)
+
+
 class Routing(unittest.TestCase):
     def simulate(self, *, before=None, candidate=None, staged=None, after=None, environ=None, image=IMAGE):
         docs = [before or svc(SMOKE, OLD), rev(OLD), None, candidate or rev(NEW),
                 staged or svc(NEW, OLD), None, after or svc(NEW, NEW, follows=True)]
         fake = patch.object(deploy, "cli", side_effect=docs)
-        with fake as cli:
+        pin = patch.object(deploy, "pin_runnable_image", side_effect=passthrough_pin)
+        with fake as cli, pin:
             try:
                 self.assertEqual(deploy.deploy(environ or RUN_ENV, image), NEW)
                 error = ""
@@ -167,6 +218,119 @@ class Routing(unittest.TestCase):
                 deploy.cli(["services", "describe", deploy.SERVICE], "Read stage", read=True)
         self.assertNotIn("PRIVATE", str(exc.exception))
         self.assertEqual(run.call_args.args[0][-4:], ["--project", deploy.PROJECT, "--region", deploy.REGION])
+
+
+class DigestPinning(unittest.TestCase):
+    def store_for(self, mapping):
+        def fetch(image):
+            deploy.pinned_image(image)
+            return mapping[image]
+        return fetch
+
+    def test_single_manifest_digest_is_kept(self):
+        raw = encoded(image_doc())
+        image = deploy.IMAGE_REPO + "@" + digest_of(raw)
+        self.assertEqual(deploy.pin_runnable_image(image, fetch=self.store_for({image: raw})), image)
+
+    def test_single_manifest_deploy_requires_the_same_digest(self):
+        raw = encoded(image_doc())
+        image = deploy.IMAGE_REPO + "@" + digest_of(raw)
+        docs = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=image),
+                svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+        with patch.object(deploy, "raw_manifest", side_effect=self.store_for({image: raw})), \
+             patch.object(deploy, "cli", side_effect=docs) as cli:
+            self.assertEqual(deploy.deploy(RUN_ENV, image), NEW)
+        self.assertEqual(cli.call_args_list[2].args[0][4], image)
+        mismatched = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=IMAGE),
+                      svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+        with patch.object(deploy, "raw_manifest", side_effect=self.store_for({image: raw})), \
+             patch.object(deploy, "cli", side_effect=mismatched) as cli:
+            with self.assertRaises(deploy.Rejected) as exc:
+                deploy.deploy(RUN_ENV, image)
+        self.assertIn("reviewed digest", str(exc.exception))
+        self.assertFalse(any("update-traffic" in call.args[0] for call in cli.call_args_list))
+
+    def test_index_resolves_to_unique_linux_amd64_digest(self):
+        child = encoded(image_doc())
+        amd64 = digest_of(child)
+        index = encoded(index_doc(amd64))
+        reviewed = deploy.IMAGE_REPO + "@" + digest_of(index)
+        pinned = deploy.IMAGE_REPO + "@" + amd64
+        store = {reviewed: index, pinned: child}
+        self.assertEqual(deploy.pin_runnable_image(reviewed, fetch=self.store_for(store)), pinned)
+
+    def test_index_deploy_accepts_cloud_run_resolved_amd64_digest(self):
+        child = encoded(image_doc())
+        amd64_image = deploy.IMAGE_REPO + "@" + digest_of(child)
+        index = encoded(index_doc(digest_of(child)))
+        reviewed = deploy.IMAGE_REPO + "@" + digest_of(index)
+        store = {reviewed: index, amd64_image: child}
+        docs = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=amd64_image),
+                svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+        with patch.object(deploy, "raw_manifest", side_effect=self.store_for(store)), \
+             patch.object(deploy, "cli", side_effect=docs) as cli:
+            self.assertEqual(deploy.deploy(RUN_ENV, reviewed), NEW)
+        self.assertEqual(cli.call_args_list[2].args[0][4], amd64_image)
+        self.assertIn("--to-latest", cli.call_args_list[5].args[0])
+
+    def test_resolved_or_mismatched_candidate_digest_never_promotes(self):
+        child = encoded(image_doc())
+        amd64_image = deploy.IMAGE_REPO + "@" + digest_of(child)
+        index = encoded(index_doc(digest_of(child)))
+        reviewed = deploy.IMAGE_REPO + "@" + digest_of(index)
+        store = {reviewed: index, amd64_image: child}
+        for candidate_image in (reviewed, deploy.IMAGE_REPO + "@" + OTHER_DIGEST, IMAGE):
+            with self.subTest(candidate_image=candidate_image):
+                docs = [svc(SMOKE, OLD), rev(OLD), None, rev(NEW, image=candidate_image),
+                        svc(NEW, OLD), None, svc(NEW, NEW, follows=True)]
+                with patch.object(deploy, "raw_manifest", side_effect=self.store_for(store)), \
+                     patch.object(deploy, "cli", side_effect=docs) as cli:
+                    with self.assertRaises(deploy.Rejected) as exc:
+                        deploy.deploy(RUN_ENV, reviewed)
+                self.assertIn("reviewed digest", str(exc.exception))
+                self.assertFalse(any("update-traffic" in call.args[0] for call in cli.call_args_list))
+
+    def test_index_without_unique_amd64_or_with_tampered_bytes_is_rejected(self):
+        child = encoded(image_doc())
+        amd64 = digest_of(child)
+        missing = encoded({
+            "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [{
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "digest": OTHER_DIGEST, "size": 1,
+                "platform": {"architecture": "arm64", "os": "linux"},
+            }],
+        })
+        duplicate = encoded(index_doc(amd64, extra=[{
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": OTHER_DIGEST, "size": 1,
+            "platform": {"architecture": "amd64", "os": "linux"},
+        }]))
+        valid_index = encoded(index_doc(amd64))
+        cases = [
+            (deploy.IMAGE_REPO + "@" + digest_of(missing), {deploy.IMAGE_REPO + "@" + digest_of(missing): missing}),
+            (deploy.IMAGE_REPO + "@" + digest_of(duplicate),
+             {deploy.IMAGE_REPO + "@" + digest_of(duplicate): duplicate,
+              AMD64_IMAGE: child, deploy.IMAGE_REPO + "@" + OTHER_DIGEST: child}),
+            (deploy.IMAGE_REPO + "@" + digest_of(valid_index),
+             {deploy.IMAGE_REPO + "@" + digest_of(valid_index): valid_index + b" "}),
+            (IMAGE.split("@")[0] + ":latest", {}),
+        ]
+        for image, store in cases:
+            with self.subTest(image=image):
+                with self.assertRaises(deploy.Rejected):
+                    deploy.pin_runnable_image(image, fetch=self.store_for(store))
+
+    def test_manifest_inspect_never_reports_raw_registry_output(self):
+        from subprocess import CalledProcessError
+        image = IMAGE
+        with patch.object(deploy.subprocess, "run",
+                          side_effect=CalledProcessError(1, "fake", stderr="PRIVATE")) as run:
+            with self.assertRaises(deploy.Rejected) as exc:
+                deploy.raw_manifest(image)
+        self.assertNotIn("PRIVATE", str(exc.exception))
+        self.assertEqual(run.call_args.args[0][:5],
+                         ["docker", "buildx", "imagetools", "inspect", "--raw"])
 
 
 if __name__ == "__main__":
