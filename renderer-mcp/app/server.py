@@ -12,7 +12,8 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from .config import Config
 from . import drafting as DS
-from .draft_jobs import DraftJobs
+from .draft_jobs import DraftJobs, normalize_id
+from . import draft_pdf as DP
 from . import renderer as R
 from . import package as P
 from . import review as RV
@@ -85,7 +86,7 @@ def build_app(cfg: Config):
                       "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
                       "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
-                      "For API-backed script drafting, use draft_script (Gemini 4 Neon) only after user approval, with a new random UUIDv4 request_id; poll draft_job_status using that ID. Never repeat a paid call after a timeout. "
+                      "For API-backed script drafting, use draft_script_pdf for the original article PDF, or draft_script for verified printed-page text, only after user approval (Gemini 4 Neon), with a new random UUIDv4 request_id; poll draft_job_status using that ID. Never repeat a paid call after a timeout. "
                       "get_sample_package returns a ready 3-row test package. Tools take no file paths or shell input."),
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
@@ -105,7 +106,9 @@ def build_app(cfg: Config):
                     download_link_ttl_seconds=cfg.download_ttl, elevenlabs_key_configured=cfg.elevenlabs_key_set,
                     tts_char_cap_per_job=jobs.max_chars, tts_chars_today=jobs.chars_today, tts_char_cap_per_day=jobs.max_day,
                     script_drafting={**drafting.public_status(), "execution": "background_job",
-                                      "durable_results": store.enabled})
+                                      "durable_results": store.enabled, "max_source_pages": DS.MAX_SOURCE_PAGES,
+                                      "max_source_chars": DS.MAX_SOURCE_CHARS, "max_source_page_chars": DS.MAX_SOURCE_PAGE_CHARS,
+                                      "pdf_max_bytes": DP.MAX_PDF_BYTES})
 
     @mcp.tool(title="Draft a review-only Interpreter script", annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -116,6 +119,24 @@ def build_app(cfg: Config):
         seconds. If the start response is lost, poll the original request_id; do not submit a new one without approval.
         Does not find pictures, stage, narrate, render, publish, or give approval."""
         return await asyncio.to_thread(draft_jobs.start, request, request_id)
+
+    @mcp.tool(title="Start a draft from the original PDF", meta={"openai/fileParams": ["files"],
+              "openai/toolInvocation/invoking": "Extracting the article…", "openai/toolInvocation/invoked": "Article draft queued"},
+              annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def draft_script_pdf(request: DS.PdfDraftInput, request_id: str, files: list[P.FileRef] | None = None) -> dict[str, Any]:
+        """Use for long text PDFs. Attach exactly one original article PDF (up to 150 pages, 50 MiB), and give the verified
+        consecutive printed first/last page numbers; the PDF must be the complete article, not a volume or scan with missing text.
+        First ask the user to approve sending the extracted full text (not the PDF) and any voice sample to Google for one
+        potentially billable Neon draft. Set source_approved=true only after approval. Generate a random UUIDv4 request_id before
+        the call. Extracts every page, rejects missing text or mismatched pagination without billing, and queues the same background
+        draft job; poll draft_job_status with the original UUID even if the initial response is lost. No audio, render, or publishing."""
+        if not request.source_approved:
+            raise DS.DraftError("Ask the user to approve sending the extracted text to Gemini for this paid draft.")
+        normalize_id(request_id)
+        if drafting.readiness() != "ready":
+            raise DS.DraftError(f"Script drafting is not ready ({drafting.readiness()}); no provider request was made.")
+        spec = await asyncio.to_thread(DP.prepare_pdf, cfg, request, files)
+        return await asyncio.to_thread(draft_jobs.start, spec, request_id)
 
     @mcp.tool(title="Read a private draft job status", annotations=ToolAnnotations(
         readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -397,13 +418,17 @@ def build_app(cfg: Config):
             if isinstance(x, list): return [walk(v) for v in x]
             return x
         return walk(schema)
-    for tool_name in ("render_package", "stage_package", "draft_script") + (("stage_visual_revision",) if cfg.visual_reuse_enabled else ()):
+    for tool_name in ("render_package", "stage_package", "draft_script", "draft_script_pdf") + (("stage_visual_revision",) if cfg.visual_reuse_enabled else ()):
         t = mcp._tool_manager.get_tool(tool_name)
         sch = _simplify(_inline(t.parameters))
         if tool_name != "draft_script":
             attachments = "Images" if tool_name == "stage_visual_revision" else "Images (or override audio)"
-            sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description":
-                f"{attachments} attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'."}
+            description = ("Exactly one original article PDF attached in ChatGPT." if tool_name == "draft_script_pdf"
+                           else f"{attachments} attached in ChatGPT. Refer to them from rows as 'file:<file_name>' or 'file:<index>'.")
+            sch["properties"]["files"] = {"type": "array", "items": _file_schema, "description": description}
+            if tool_name == "draft_script_pdf":
+                sch["properties"]["files"].update(minItems=1, maxItems=1)
+                sch.setdefault("required", []).append("files")
         t.parameters = sch
 
     async def healthz(_: Request) -> Response:

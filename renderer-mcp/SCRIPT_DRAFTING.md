@@ -1,10 +1,10 @@
 # Draft scripts with Gemini 4 Neon
 
-The optional `draft_script` tool sends printed-page article text to the
-Google Gemini API for a private Interpreting Interpreter draft. It returns
+The optional `draft_script` (printed-page text) and `draft_script_pdf`
+(original text PDF) tools send printed-page article text to the Google Gemini API for a private Interpreting Interpreter draft. It returns
 a job ID immediately; the read-only `draft_job_status` tool returns the saved
 ten-row script, image cues, printed-page references, usage and editorial checks.
-It does not upload the PDF, search for pictures, stage a video package,
+It does not send the original PDF to Gemini, search for pictures, stage a video package,
 generate audio, render, publish, or approve anything. ElevenLabs Daniel and the renderer
 are unchanged.
 
@@ -38,9 +38,15 @@ fails closed. No retries, redirects, continuation requests or model fallback.
 
 ## Workspace agent instructions
 
-1. Use `draft_script` for API-backed drafting. Extract the permitted article
-   text with PDF **printed** page numbers. Use an approved script from a
-   different article only if it is needed as a voice reference.
+1. Prefer `draft_script_pdf` for the original article PDF: attach one PDF via
+   `files`, give the verified first and last printed page numbers, article title
+   and author. All physical pages must correspond one-to-one to consecutive
+   printed pages. The renderer extracts every page locally using Poppler, does
+   not send the PDF itself, rejects count/header conflicts and empty or nearly
+   empty extracted pages, and never silently truncates. For scanned, unusual,
+   nonconsecutive or mixed front matter, verify OCR and supply `draft_script`
+   with explicit printed-page text instead. Use an approved script from a
+   different article only if needed as a voice reference.
 2. Before invoking, get explicit user approval to send the selected article
    text and any voice sample to Google and incur API usage. Set
    `source_approved: true` only after that approval. Generate a unique random
@@ -50,7 +56,8 @@ fails closed. No retries, redirects, continuation requests or model fallback.
    every 20–30 seconds using that ID, including if the initiating call timed out.
    `done` means `result` is the complete validated draft or insufficient-source
    response; `failed` means the saved error, and `unknown` means no durable
-   result arrived within five minutes. Do not submit another paid call after
+   result arrived by the job deadline (five minutes for shorter sources, up to
+   twelve minutes for long articles). Do not submit another paid call after
    a timeout or failure without a new user approval. `expired` is not a retry
    instruction. If the feature is not ready, report the blocker; do not
    substitute another model.
@@ -66,11 +73,19 @@ fails closed. No retries, redirects, continuation requests or model fallback.
 
 The tool uses the native
 [GenerateContent endpoint](https://ai.google.dev/api/generate-content)
-with structured JSON and at most 100,000 article characters. The default
+with structured JSON, at most 150 source pages, 12,000 characters per page,
+and 1,200,000 characters total (100 pages at the per-page limit). Original
+PDFs can be up to 50 MiB; extraction is bounded by time and size and requires
+Poppler (`pdfinfo`, `pdftotext`, installed in the Docker image). The provider's
+actual input/output context and billing still apply; page counts are not token
+counts. This is one full-text provider call, not separate billable chunks. The
+large PDF route avoids having the agent regenerate huge MCP string arguments. The default
 12,000-token generation limit can be omitted with the existing
 `SCRIPT_USE_PROVIDER_OUTPUT_LIMIT=1` setting (keeps the provider default;
-provider HTTP read timeout 180 seconds instead of 90). The MCP request does
-not wait for that provider call. It supplies no tools and no file or cached-content
+provider HTTP read timeout 180 seconds instead of 90 for shorter articles).
+Long sources (over 70 pages or 100,000 characters) receive a 600-second
+provider read timeout regardless of the selected output cap. The MCP start
+request waits for bounded native file extraction, not Gemini generation. It supplies no tools and no file or cached-content
 resources. Do not infer zero retention: review the Foundation's Google
 project data controls and the [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 before sending private manuscripts. The renderer does not log source text,
@@ -97,10 +112,13 @@ workspace conversation. Retrieval requires renderer MCP authentication and
 the unguessable job ID, not an open listing or public download link. No separate
 per-editor identity/ACL is introduced; scope access to authorized workspace
 members. Source text is sent only to the approved Gemini call and is not saved
-in job storage. The draft result may contain unpublished article information.
+in job storage. The uploaded PDF is temporarily downloaded to an isolated
+folder for extraction, then deleted; signed attachment URLs and PDF content
+are not logged. The draft result may contain unpublished article information.
 
 A restart or storage failure can leave a claimed job without a result. Such
-jobs are reported as `unknown` after five minutes; they are **not resumed or
+jobs are reported as `unknown` after their deadline (five minutes for shorter
+sources, twelve minutes for long articles); they are **not resumed or
 resubmitted automatically**, since Google may already have billed the request.
 Transient result-storage failures may retry the create-only write, never
 Gemini generation. Storage errors report a safe blocker instead of claiming
@@ -112,8 +130,10 @@ rerunning a possibly paid generation after an instance dies. Existing video
 rendering and approval gates are unchanged.
 
 After an approved staging deployment, refresh the staging plugin tools and
-agent instructions because `draft_script` now requires `request_id` and a
-separate `draft_job_status` poll. Run the synthetic offline tests first; then
+agent instructions because both drafting tools require `request_id` and a separate `draft_job_status`
+poll. Confirm `renderer_status` advertises the long-source limits and exercise
+native PDF attachment handling before a paid test. Only one extracted article
+is sent after explicit approval. Run the synthetic offline tests first; then
 verify an independently approved paid staging draft, reconnecting/polling by ID
 without another Gemini call, before considering production. Do not send a real
 article just to check installation.

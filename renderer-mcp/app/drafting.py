@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_EFFORT = "high"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-MAX_SOURCE_CHARS = 100_000
+MAX_SOURCE_PAGES = 150
+MAX_SOURCE_PAGE_CHARS = 12_000
+MAX_SOURCE_CHARS = 1_200_000
+LONG_SOURCE_CHARS = 100_000
+LONG_SOURCE_TIMEOUT = 600
 MAX_OUTPUT_TOKENS = 12_000
 EFFORTS = {"low", "medium", "high", "xhigh"}
 PROMPT_VERSION = "interpreter-script-neon-v1"
@@ -68,14 +72,14 @@ class DraftConfig:
 class SourcePage(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     page: int = Field(ge=1, le=3000, description="Printed article page number, not the PDF file index.")
-    text: str = Field(min_length=1, max_length=12_000, description="Article text transcribed from this page. Do not add guessed text.")
+    text: str = Field(min_length=1, max_length=MAX_SOURCE_PAGE_CHARS, description="Article text transcribed from this page. Do not add guessed text.")
 
 
 class DraftInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     article_title: str = Field(min_length=1, max_length=200)
     author: str = Field(min_length=1, max_length=180)
-    source_pages: list[SourcePage] = Field(min_length=1, max_length=70)
+    source_pages: list[SourcePage] = Field(min_length=1, max_length=MAX_SOURCE_PAGES)
     voice_sample: str = Field(default="", max_length=9_000, description="Optional approved past script for voice and pacing only.")
     editorial_direction: str = Field(default="", max_length=1_200, description="Optional editor-approved angle or correction.")
     source_approved: StrictBool = Field(default=False, description="True only after the user authorizes sending this material to the Google Gemini API and making a billable draft request.")
@@ -86,8 +90,34 @@ class DraftInput(BaseModel):
         if sorted(set(ids)) != ids:
             raise ValueError("source pages must have unique, increasing printed page numbers")
         if sum(len(p.text) for p in self.source_pages) > MAX_SOURCE_CHARS:
-            raise ValueError("article text exceeds the 100,000 character drafting limit")
+            raise ValueError(f"article text exceeds the {MAX_SOURCE_CHARS:,} character drafting limit")
         return self
+
+
+class PdfDraftInput(BaseModel):
+    """Metadata for one complete text PDF with consecutive printed page numbers."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    article_title: str = Field(min_length=1, max_length=200)
+    author: str = Field(min_length=1, max_length=180)
+    first_printed_page: int = Field(ge=1, le=3000, description="Verified printed page number corresponding to PDF page 1.")
+    last_printed_page: int = Field(ge=1, le=3000, description="Verified printed page number corresponding to the final PDF page.")
+    voice_sample: str = Field(default="", max_length=9_000)
+    editorial_direction: str = Field(default="", max_length=1_200)
+    source_approved: StrictBool = Field(default=False, description="True only after approval to send the extracted article text and any voice sample to Gemini for one potentially billable draft.")
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if not 1 <= self.last_printed_page - self.first_printed_page + 1 <= MAX_SOURCE_PAGES:
+            raise ValueError(f"provide consecutive printed pages (1–{MAX_SOURCE_PAGES} pages)")
+        return self
+
+
+def provider_timeout_seconds(spec: DraftInput, cfg: DraftConfig) -> int:
+    # The worker, not the MCP caller, waits for the provider. Give long inputs
+    # more time without changing the configured reasoning or output limit.
+    if len(spec.source_pages) > 70 or sum(len(p.text) for p in spec.source_pages) > LONG_SOURCE_CHARS:
+        return LONG_SOURCE_TIMEOUT
+    return 180 if cfg.use_provider_output_limit else 90
 
 
 class DraftRow(BaseModel):
@@ -312,7 +342,7 @@ async def generate(spec: DraftInput, cfg: DraftConfig, *, transport=None):
     if state != "ready":
         raise DraftError(f"Script drafting is not ready ({state}); no provider request was made.")
     try:
-        timeout_seconds = 180 if cfg.use_provider_output_limit else 90
+        timeout_seconds = provider_timeout_seconds(spec, cfg)
         async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(timeout_seconds, connect=10), follow_redirects=False) as client:
             response = await client.post(f"{GEMINI_BASE_URL}/{cfg.model}:generateContent", json=_request_payload(spec, cfg),
                 headers={"x-goog-api-key": cfg.api_key})

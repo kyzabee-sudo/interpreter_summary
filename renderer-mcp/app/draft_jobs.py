@@ -25,7 +25,7 @@ from .storage import ArtifactStore
 
 LOG = logging.getLogger("renderer-mcp.draft_jobs")
 RETENTION_SECONDS = 7 * 86400
-STALE_SECONDS = 300  # provider read timeout is at most 180 s; include connection/storage overhead
+STALE_SECONDS = 300  # default for existing claims; long-source claims carry a longer deadline
 MAX_RECORD_BYTES = 512 * 1024
 
 
@@ -159,7 +159,10 @@ class DraftJobs:
             if result.get("state") not in ("done", "failed") or result.get("job_id") != job_id:
                 raise D.DraftError("Stored draft result could not be verified; do not repeat the paid request.")
             return result
-        if age >= STALE_SECONDS:
+        deadline = claim.get("stale_after_seconds", STALE_SECONDS)
+        if type(deadline) is not int or not STALE_SECONDS <= deadline <= D.LONG_SOURCE_TIMEOUT + 120:
+            raise D.DraftError("Draft claim deadline could not be verified; do not repeat the paid request.")
+        if age >= deadline:
             return dict(base, state="unknown", elapsed_seconds=round(age),
                         next_step="No durable result arrived. Provider work or billing may have occurred; investigate before requesting a new approved draft. This job will not restart automatically.")
         return dict(base, state="running", elapsed_seconds=round(age),
@@ -185,7 +188,8 @@ class DraftJobs:
                 raise D.DraftError("Another script draft is running. No new provider call was made; wait and check its status first.")
             claim = {"version": 1, "created": time.time(), "fingerprint": fingerprint,
                      "requested_model": self.cfg.model, "reasoning_effort": self.cfg.reasoning_effort,
-                     "max_output_tokens": self.cfg.max_output_tokens, "prompt_version": D.PROMPT_VERSION}
+                     "max_output_tokens": self.cfg.max_output_tokens, "prompt_version": D.PROMPT_VERSION,
+                     "stale_after_seconds": max(STALE_SECONDS, D.provider_timeout_seconds(spec, self.cfg) + 120)}
             try:
                 won = self.records.create(job_id, "claim", claim)
             except Exception as exc:

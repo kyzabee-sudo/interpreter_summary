@@ -126,6 +126,25 @@ class TestDraftJobs(unittest.TestCase):
                 self.assertEqual(a.start(spec(),self.job)['state'],'expired')
             self.assertEqual(len(calls),1)
 
+    def test_long_source_has_extended_unknown_deadline_without_rebilling(self):
+        a=self.manager(); self.records.fail_result=True; calls=[]
+        async def success(s,c): calls.append(1);return {'status':'draft_only'}
+        long=spec(source_pages=[dict(page=i+1,text='x'*2000) for i in range(100)])
+        with patch.object(D,'generate',success):
+            a.start(long,self.job)
+            for _ in range(100):
+                if not a._busy:break
+                time.sleep(.01)
+            self.assertFalse(a._busy)
+            now=time.time()
+            with patch('app.draft_jobs.time.time',return_value=now+STALE_SECONDS+1):
+                self.assertEqual(a.status(self.job)['state'],'running')
+                self.assertEqual(a.start(long,self.job)['state'],'running')
+            with patch('app.draft_jobs.time.time',return_value=now+D.LONG_SOURCE_TIMEOUT+121):
+                self.assertEqual(a.status(self.job)['state'],'unknown')
+                self.assertEqual(a.start(long,self.job)['state'],'unknown')
+            self.assertEqual(calls,[1])
+
     def test_lost_result_write_ack_retries_storage_not_provider(self):
         a=self.manager(); calls=[]; writes=[]
         original=self.records.create
