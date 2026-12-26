@@ -53,11 +53,12 @@ fails closed. No retries, redirects, continuation requests or model fallback.
    UUIDv4 (`request_id`) and keep it in the conversation before the first call.
    Never use an article title or a predictable identifier as the ID. The job
    ID is the same UUID (returned without hyphens). Poll `draft_job_status`
-   every 20–30 seconds using that ID, including if the initiating call timed out.
+   with that ID and `wait_seconds: 45` until done, including if the initiating
+   call timed out. Short status calls never re-invoke Gemini.
    `done` means `result` is the complete validated draft or insufficient-source
    response; `failed` means the saved error, and `unknown` means no durable
-   result arrived by the job deadline (five minutes for shorter sources, up to
-   twelve minutes for long articles). Do not submit another paid call after
+   result arrived by the job deadline (32 minutes, including time to save the
+   result after the 30-minute provider deadline). Do not submit another paid call after
    a timeout or failure without a new user approval. `expired` is not a retry
    instruction. If the feature is not ready, report the blocker; do not
    substitute another model.
@@ -81,11 +82,14 @@ actual input/output context and billing still apply; page counts are not token
 counts. This is one full-text provider call, not separate billable chunks. The
 large PDF route avoids having the agent regenerate huge MCP string arguments. The default
 12,000-token generation limit can be omitted with the existing
-`SCRIPT_USE_PROVIDER_OUTPUT_LIMIT=1` setting (keeps the provider default;
-provider HTTP read timeout 180 seconds instead of 90 for shorter articles).
-Long sources (over 70 pages or 100,000 characters) receive a 600-second
-provider read timeout regardless of the selected output cap. The MCP start
-request waits for bounded native file extraction, not Gemini generation. It supplies no tools and no file or cached-content
+`SCRIPT_USE_PROVIDER_OUTPUT_LIMIT=1` setting (keeps the provider default).
+All approved drafts have a 1,800-second (30-minute) overall provider request
+and HTTP inactivity limit, regardless of source size, reasoning, or selected
+output cap; a connection may fail promptly instead. Gemini may impose its
+own earlier limits or errors, which are reported without automatic retry.
+The MCP start request waits only for bounded native file extraction and claim
+creation, not Gemini generation. Status reads wait at most 45 seconds before
+returning running, independent of the provider deadline. It supplies no tools and no file or cached-content
 resources. Do not infer zero retention: review the Foundation's Google
 project data controls and the [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 before sending private manuscripts. The renderer does not log source text,
@@ -117,8 +121,8 @@ folder for extraction, then deleted; signed attachment URLs and PDF content
 are not logged. The draft result may contain unpublished article information.
 
 A restart or storage failure can leave a claimed job without a result. Such
-jobs are reported as `unknown` after their deadline (five minutes for shorter
-sources, twelve minutes for long articles); they are **not resumed or
+jobs are reported as `unknown` after their deadline (32 minutes for new
+claims, allowing two minutes for result persistence); they are **not resumed or
 resubmitted automatically**, since Google may already have billed the request.
 Transient result-storage failures may retry the create-only write, never
 Gemini generation. Storage errors report a safe blocker instead of claiming
@@ -126,7 +130,13 @@ zero usage. Use logs
 and actual billing records to investigate; do not print manuscripts or keys.
 This is not a guaranteed durable queue for in-flight work: it makes completed
 results recoverable and start requests idempotent within retention, rather than
-rerunning a possibly paid generation after an instance dies. Existing video
+rerunning a possibly paid generation after an instance dies. Keep the same job
+ID and continue short status polls while waiting. Cloud Run can stop idle
+instances even with instance-based billing; with scale-to-zero, a client that
+stops polling for 15 minutes risks losing the in-flight worker. See Google's
+[instance-based billing considerations](https://docs.cloud.google.com/run/docs/configuring/billing-settings#instance-based_billing_considerations).
+Do not enable minimum instances or a different provider storage/API mode without
+separate approval; those change cost or data handling. Existing video
 rendering and approval gates are unchanged.
 
 After an approved staging deployment, refresh the staging plugin tools and

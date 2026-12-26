@@ -126,7 +126,7 @@ class TestDraftJobs(unittest.TestCase):
                 self.assertEqual(a.start(spec(),self.job)['state'],'expired')
             self.assertEqual(len(calls),1)
 
-    def test_long_source_has_extended_unknown_deadline_without_rebilling(self):
+    def test_half_hour_unknown_deadline_without_rebilling(self):
         a=self.manager(); self.records.fail_result=True; calls=[]
         async def success(s,c): calls.append(1);return {'status':'draft_only'}
         long=spec(source_pages=[dict(page=i+1,text='x'*2000) for i in range(100)])
@@ -137,10 +137,10 @@ class TestDraftJobs(unittest.TestCase):
                 time.sleep(.01)
             self.assertFalse(a._busy)
             now=time.time()
-            with patch('app.draft_jobs.time.time',return_value=now+STALE_SECONDS+1):
+            with patch('app.draft_jobs.time.time',return_value=now+D.PROVIDER_TIMEOUT_SECONDS-1):
                 self.assertEqual(a.status(self.job)['state'],'running')
                 self.assertEqual(a.start(long,self.job)['state'],'running')
-            with patch('app.draft_jobs.time.time',return_value=now+D.LONG_SOURCE_TIMEOUT+121):
+            with patch('app.draft_jobs.time.time',return_value=now+STALE_SECONDS+1):
                 self.assertEqual(a.status(self.job)['state'],'unknown')
                 self.assertEqual(a.start(long,self.job)['state'],'unknown')
             self.assertEqual(calls,[1])
@@ -263,7 +263,7 @@ class TestDraftJobs(unittest.TestCase):
         with patch('app.server.ArtifactStore',lambda _:ArtifactStore(cfg,Client(cloud))):
             with TestClient(build_app(cfg),base_url='http://testserver') as client:
                 headers={'Accept':'application/json, text/event-stream','MCP-Protocol-Version':'2025-06-18'}
-                rpc={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'draft_job_status','arguments':{'job_id':self.job}}}
+                rpc={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'draft_job_status','arguments':{'job_id':self.job,'wait_seconds':0}}}
                 self.assertEqual(client.post('/mcp',headers=headers,json=rpc).status_code,401)
                 result=client.post('/mcp',headers={**headers,'Authorization':f'Bearer {cfg.auth_token}'},json=rpc)
                 self.assertEqual(result.status_code,200)

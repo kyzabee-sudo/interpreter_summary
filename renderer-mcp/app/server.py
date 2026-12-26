@@ -108,7 +108,7 @@ def build_app(cfg: Config):
                     script_drafting={**drafting.public_status(), "execution": "background_job",
                                       "durable_results": store.enabled, "max_source_pages": DS.MAX_SOURCE_PAGES,
                                       "max_source_chars": DS.MAX_SOURCE_CHARS, "max_source_page_chars": DS.MAX_SOURCE_PAGE_CHARS,
-                                      "pdf_max_bytes": DP.MAX_PDF_BYTES})
+                                      "pdf_max_bytes": DP.MAX_PDF_BYTES, "job_unknown_after_seconds": DS.PROVIDER_TIMEOUT_SECONDS + 120})
 
     @mcp.tool(title="Draft a review-only Interpreter script", annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -116,7 +116,7 @@ def build_app(cfg: Config):
         """Start a background Gemini 4 Neon ten-row draft. Ask for explicit approval to transmit the article text and any voice
         sample to Google for one potentially billable call; only then set source_approved=true. Generate and remember a random
         UUIDv4 request_id before invoking. Returns immediately with a job_id (the same ID). Poll draft_job_status every 20–30
-        seconds. If the start response is lost, poll the original request_id; do not submit a new one without approval.
+        seconds (each read may wait up to 45 seconds). If the start response is lost, poll the original request_id; do not submit a new one without approval.
         Does not find pictures, stage, narrate, render, publish, or give approval."""
         return await asyncio.to_thread(draft_jobs.start, request, request_id)
 
@@ -140,12 +140,17 @@ def build_app(cfg: Config):
 
     @mcp.tool(title="Read a private draft job status", annotations=ToolAnnotations(
         readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
-    async def draft_job_status(job_id: str) -> dict[str, Any]:
-        """Read status of the approved Neon job by its original UUIDv4. No provider call is made. When done, result contains
-        validated script, actual model, usage, image cues and editorial checks. Verify claims and show the script for approval.
-        If running, check again after 20–30 seconds. Failed/unknown/expired jobs do not resume automatically; investigate any
-        possible charge before a new request. Never render automatically."""
-        return await asyncio.to_thread(draft_jobs.status, job_id)
+    async def draft_job_status(job_id: str, wait_seconds: int = 30) -> dict[str, Any]:
+        """Read status by the original UUIDv4. No provider call is made. Waits up to wait_seconds (0–45) for a running job.
+        When done, result contains validated script, actual model, usage, image cues and editorial checks. Verify claims and show
+        the script for approval. A draft can take up to 30 minutes; keep polling the same ID while running, or resume polling later.
+        Failed/unknown/expired jobs do not resume automatically; investigate possible charges before a new request. Never render automatically."""
+        end = time.monotonic() + max(0, min(int(wait_seconds), 45))
+        while True:
+            status = await asyncio.to_thread(draft_jobs.status, job_id)
+            if status.get("state") != "running" or time.monotonic() + 5 > end:
+                return status
+            await asyncio.sleep(5)
 
     @mcp.tool(title="Render Benson row one", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
     async def render_benson_row_one() -> dict[str, Any]:

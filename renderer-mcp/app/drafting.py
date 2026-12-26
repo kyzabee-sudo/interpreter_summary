@@ -1,6 +1,7 @@
 """Opt-in Gemini script drafting. This path cannot stage, voice or render a reel."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -16,8 +17,7 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 MAX_SOURCE_PAGES = 150
 MAX_SOURCE_PAGE_CHARS = 12_000
 MAX_SOURCE_CHARS = 1_200_000
-LONG_SOURCE_CHARS = 100_000
-LONG_SOURCE_TIMEOUT = 600
+PROVIDER_TIMEOUT_SECONDS = 30 * 60
 MAX_OUTPUT_TOKENS = 12_000
 EFFORTS = {"low", "medium", "high", "xhigh"}
 PROMPT_VERSION = "interpreter-script-neon-v1"
@@ -55,7 +55,8 @@ class DraftConfig:
     def public_status(self):
         return {"status": self.readiness(), "provider": "google_gemini", "configured_model": self.model if self._valid_model() else None,
                 "reasoning_effort": self.reasoning_effort if self.reasoning_effort in EFFORTS else None,
-                "max_output_tokens": self.max_output_tokens, "diagnostics_version": DRAFT_DIAGNOSTICS_VERSION}
+                "max_output_tokens": self.max_output_tokens, "diagnostics_version": DRAFT_DIAGNOSTICS_VERSION,
+                "provider_timeout_seconds": PROVIDER_TIMEOUT_SECONDS}
 
     def readiness(self):
         if not self.enabled:
@@ -110,14 +111,6 @@ class PdfDraftInput(BaseModel):
         if not 1 <= self.last_printed_page - self.first_printed_page + 1 <= MAX_SOURCE_PAGES:
             raise ValueError(f"provide consecutive printed pages (1–{MAX_SOURCE_PAGES} pages)")
         return self
-
-
-def provider_timeout_seconds(spec: DraftInput, cfg: DraftConfig) -> int:
-    # The worker, not the MCP caller, waits for the provider. Give long inputs
-    # more time without changing the configured reasoning or output limit.
-    if len(spec.source_pages) > 70 or sum(len(p.text) for p in spec.source_pages) > LONG_SOURCE_CHARS:
-        return LONG_SOURCE_TIMEOUT
-    return 180 if cfg.use_provider_output_limit else 90
 
 
 class DraftRow(BaseModel):
@@ -342,10 +335,17 @@ async def generate(spec: DraftInput, cfg: DraftConfig, *, transport=None):
     if state != "ready":
         raise DraftError(f"Script drafting is not ready ({state}); no provider request was made.")
     try:
-        timeout_seconds = provider_timeout_seconds(spec, cfg)
-        async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(timeout_seconds, connect=10), follow_redirects=False) as client:
-            response = await client.post(f"{GEMINI_BASE_URL}/{cfg.model}:generateContent", json=_request_payload(spec, cfg),
-                headers={"x-goog-api-key": cfg.api_key})
+        # The MCP caller is not waiting. Allow a full 30 minutes for the
+        # provider request, but bound the overall wall clock as well as HTTP
+        # inactivity. A short connection failure still fails promptly.
+        async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
+            async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(PROVIDER_TIMEOUT_SECONDS, connect=10), follow_redirects=False) as client:
+                response = await client.post(f"{GEMINI_BASE_URL}/{cfg.model}:generateContent", json=_request_payload(spec, cfg),
+                    headers={"x-goog-api-key": cfg.api_key})
+    except TimeoutError:
+        raise DraftError("Gemini exceeded the configured drafting deadline; provider work or billing may have occurred. No automatic retry was made.") from None
+    except httpx.TimeoutException:
+        raise DraftError("The Gemini transport timed out; provider work or billing may have occurred. No automatic retry was made.") from None
     except httpx.RequestError:
         raise DraftError("Could not complete the Gemini request; no automatic retry was made.") from None
     if response.status_code != 200:

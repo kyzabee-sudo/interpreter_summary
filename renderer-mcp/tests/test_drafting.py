@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import tempfile
@@ -98,7 +99,7 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
             payload = json.loads(req.content)["generationConfig"]
             self.assertNotIn("maxOutputTokens", payload)
             self.assertEqual(payload["thinkingConfig"], {"thinkingLevel": "HIGH"})
-            self.assertEqual(req.extensions["timeout"]["read"], 180)
+            self.assertEqual(req.extensions["timeout"]["read"], 1800)
             return httpx.Response(200, json=response())
         denied = D.DraftInput.model_validate(dict(SYNTHETIC, source_approved=False))
         with self.assertRaisesRegex(D.DraftError, "approve"):
@@ -108,6 +109,17 @@ class DraftTool(unittest.IsolatedAsyncioTestCase):
                                transport=httpx.MockTransport(handler))
         self.assertEqual(out["status"], "draft_only")
         self.assertEqual(len(hits), 1)
+
+    async def test_overall_deadline_does_not_retry_provider(self):
+        called=[]
+        async def slow(req):
+            called.append(req)
+            await asyncio.sleep(.1)
+            return httpx.Response(200,json=response())
+        with patch.object(D, "PROVIDER_TIMEOUT_SECONDS", .02):
+            with self.assertRaisesRegex(D.DraftError, "configured drafting deadline"):
+                await D.generate(D.DraftInput.model_validate(SYNTHETIC),CONFIG,transport=httpx.MockTransport(slow))
+        self.assertEqual(len(called),1)
 
     async def test_no_call_without_approval_or_configuration(self):
         T = httpx.MockTransport(lambda _: self.fail("unexpected network call"))
@@ -291,7 +303,7 @@ class DraftMCP(unittest.TestCase):
                 self.assertEqual(allowed["structuredContent"]["state"], "queued")
                 self.assertEqual(allowed["structuredContent"]["job_id"], job_id)
                 for i in range(50):
-                    result = rpc(10 + i, "tools/call", {"name": "draft_job_status", "arguments": {"job_id": job_id}})["structuredContent"]
+                    result = rpc(10 + i, "tools/call", {"name": "draft_job_status", "arguments": {"job_id": job_id, "wait_seconds": 0}})["structuredContent"]
                     if result["state"] == "done": break
                     time.sleep(.02)
                 self.assertEqual(result["state"], "done")

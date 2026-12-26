@@ -65,7 +65,7 @@ class LongPdf(unittest.TestCase):
         captured=[]
         def handler(req):
             captured.append(json.loads(req.content))
-            self.assertEqual(req.extensions['timeout']['read'],600)
+            self.assertEqual(req.extensions['timeout']['read'],1800)
             rows=model_rows()
             for row in rows:row['source_pages']=[409,508]
             return httpx.Response(200,json=response({'status':'draft','throughline':'Synthetic test','rows':rows,'editor_checks':[]}))
@@ -105,7 +105,7 @@ class LongPdf(unittest.TestCase):
                 bad=want(request_id='bad');self.assertTrue(bad['isError']);self.assertFalse(download.called)
                 start=want();self.assertEqual(start['structuredContent']['state'],'queued')
                 for _ in range(50):
-                    result=rpc('tools/call',{'name':'draft_job_status','arguments':{'job_id':job}})['structuredContent']
+                    result=rpc('tools/call',{'name':'draft_job_status','arguments':{'job_id':job,'wait_seconds':0}})['structuredContent']
                     if result['state']=='done':break
                     time.sleep(.01)
                 self.assertEqual(result['state'],'done');self.assertEqual(len(calls),1)
@@ -114,6 +114,8 @@ class LongPdf(unittest.TestCase):
                 status=rpc('tools/call',{'name':'renderer_status','arguments':{}})['structuredContent']['script_drafting']
                 self.assertEqual(status['max_source_pages'],150)
                 self.assertEqual(status['max_source_chars'],1_200_000)
+                self.assertEqual(status['provider_timeout_seconds'],1800)
+                self.assertEqual(status['job_unknown_after_seconds'],1920)
 
 
 class LongText(unittest.TestCase):
@@ -122,7 +124,7 @@ class LongText(unittest.TestCase):
         pages=[dict(page=i+1,text='x'*D.MAX_SOURCE_PAGE_CHARS) for i in range(100)]
         spec=D.DraftInput.model_validate(dict(metadata,source_pages=pages))
         self.assertEqual(sum(len(p.text) for p in spec.source_pages),D.MAX_SOURCE_CHARS)
-        self.assertEqual(D.provider_timeout_seconds(spec,CONFIG),600)
+        self.assertEqual(D.PROVIDER_TIMEOUT_SECONDS,1800)
         with self.assertRaises(ValidationError):D.DraftInput.model_validate(dict(metadata,source_pages=pages+[dict(page=101,text='x')]))
         with self.assertRaises(ValidationError):D.DraftInput.model_validate(dict(metadata,source_pages=[dict(page=i+1,text='x') for i in range(151)]))
 

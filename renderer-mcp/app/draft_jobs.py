@@ -25,7 +25,8 @@ from .storage import ArtifactStore
 
 LOG = logging.getLogger("renderer-mcp.draft_jobs")
 RETENTION_SECONDS = 7 * 86400
-STALE_SECONDS = 300  # default for existing claims; long-source claims carry a longer deadline
+LEGACY_STALE_SECONDS = 300  # older claim format
+STALE_SECONDS = D.PROVIDER_TIMEOUT_SECONDS + 120  # allow result persistence after provider deadline
 MAX_RECORD_BYTES = 512 * 1024
 
 
@@ -159,14 +160,14 @@ class DraftJobs:
             if result.get("state") not in ("done", "failed") or result.get("job_id") != job_id:
                 raise D.DraftError("Stored draft result could not be verified; do not repeat the paid request.")
             return result
-        deadline = claim.get("stale_after_seconds", STALE_SECONDS)
-        if type(deadline) is not int or not STALE_SECONDS <= deadline <= D.LONG_SOURCE_TIMEOUT + 120:
+        deadline = claim.get("stale_after_seconds", LEGACY_STALE_SECONDS)
+        if type(deadline) is not int or not LEGACY_STALE_SECONDS <= deadline <= STALE_SECONDS:
             raise D.DraftError("Draft claim deadline could not be verified; do not repeat the paid request.")
         if age >= deadline:
             return dict(base, state="unknown", elapsed_seconds=round(age),
                         next_step="No durable result arrived. Provider work or billing may have occurred; investigate before requesting a new approved draft. This job will not restart automatically.")
         return dict(base, state="running", elapsed_seconds=round(age),
-                    next_step="Call draft_job_status with this job_id in 20–30 seconds. Do not call draft_script again.")
+                    next_step="Call draft_job_status with this job_id (wait_seconds=45) until done. Do not call draft_script again.")
 
     def status(self, job_id: str) -> dict:
         job_id = normalize_id(job_id)
@@ -189,7 +190,7 @@ class DraftJobs:
             claim = {"version": 1, "created": time.time(), "fingerprint": fingerprint,
                      "requested_model": self.cfg.model, "reasoning_effort": self.cfg.reasoning_effort,
                      "max_output_tokens": self.cfg.max_output_tokens, "prompt_version": D.PROMPT_VERSION,
-                     "stale_after_seconds": max(STALE_SECONDS, D.provider_timeout_seconds(spec, self.cfg) + 120)}
+                     "stale_after_seconds": STALE_SECONDS}
             try:
                 won = self.records.create(job_id, "claim", claim)
             except Exception as exc:
@@ -207,7 +208,7 @@ class DraftJobs:
                 self._busy = False
                 # The claim remains; no automatic retry or ambiguous reuse.
                 raise D.DraftError("Draft could not start; check the claimed ID. No automatic retry.") from None
-        return {"job_id": job_id, "state": "queued", "next_step": "Call draft_job_status with this job_id in 20–30 seconds until done. Do not submit again or render without separate approval."}
+        return {"job_id": job_id, "state": "queued", "next_step": "Call draft_job_status with this job_id (wait_seconds=45) until done. Do not submit again or render without separate approval."}
 
     def _existing(self, job_id: str, claim: dict, fingerprint: str) -> dict:
         prior = claim.get("fingerprint")
