@@ -1,6 +1,8 @@
 import json
 import os
 import tempfile
+import time
+import uuid
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -278,13 +280,27 @@ class DraftMCP(unittest.TestCase):
                 status = rpc(4, "tools/call", {"name": "renderer_status", "arguments": {}})["structuredContent"]
                 self.assertEqual(status["script_drafting"]["status"], "ready")
                 self.assertNotIn("unit-test-token", json.dumps(status))
-                denied = rpc(2, "tools/call", {"name": "draft_script", "arguments": {"request": dict(SYNTHETIC, source_approved=False)}})
+                job_id = uuid.uuid4().hex
+                self.assertIn("request_id", drafting["inputSchema"]["required"])
+                poll = next(t for t in tools if t["name"] == "draft_job_status")
+                self.assertTrue(poll["annotations"]["readOnlyHint"])
+                denied = rpc(2, "tools/call", {"name": "draft_script", "arguments": {"request": dict(SYNTHETIC, source_approved=False), "request_id": job_id}})
                 self.assertTrue(denied["isError"]); self.assertEqual(hits, [])
-                allowed = rpc(3, "tools/call", {"name": "draft_script", "arguments": {"request": SYNTHETIC}})
+                allowed = rpc(3, "tools/call", {"name": "draft_script", "arguments": {"request": SYNTHETIC, "request_id": job_id}})
                 self.assertFalse(allowed["isError"])
-                self.assertEqual(allowed["structuredContent"]["status"], "draft_only")
+                self.assertEqual(allowed["structuredContent"]["state"], "queued")
+                self.assertEqual(allowed["structuredContent"]["job_id"], job_id)
+                for i in range(50):
+                    result = rpc(10 + i, "tools/call", {"name": "draft_job_status", "arguments": {"job_id": job_id}})["structuredContent"]
+                    if result["state"] == "done": break
+                    time.sleep(.02)
+                self.assertEqual(result["state"], "done")
+                self.assertEqual(result["result"]["status"], "draft_only")
                 self.assertEqual(len(hits), 1)
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+                retry = rpc(100, "tools/call", {"name": "draft_script", "arguments": {"request": SYNTHETIC, "request_id": job_id}})
+                self.assertEqual(retry["structuredContent"], result)
+                self.assertEqual(len(hits), 1)
+                self.assertFalse(list(Path(tmp).glob("*/meta.json")))
 
 
 if __name__ == "__main__":

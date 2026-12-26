@@ -2,9 +2,10 @@
 
 The optional `draft_script` tool sends printed-page article text to the
 Google Gemini API for a private Interpreting Interpreter draft. It returns
-a ten-row script, image cues, printed-page references, and editorial checks.
-It does not upload the PDF, search for pictures, stage a job, generate audio,
-render, publish, or approve anything. ElevenLabs Daniel and the renderer
+a job ID immediately; the read-only `draft_job_status` tool returns the saved
+ten-row script, image cues, printed-page references, usage and editorial checks.
+It does not upload the PDF, search for pictures, stage a video package,
+generate audio, render, publish, or approve anything. ElevenLabs Daniel and the renderer
 are unchanged.
 
 ## Configure isolated staging first
@@ -18,6 +19,14 @@ are unchanged.
   old model override before enabling; invalid settings fail closed. The API
   alias is not a dated snapshot. `SCRIPT_REASONING_EFFORT` defaults to `high`
   (`low`, `medium`, `high`, or `xhigh`). The host agent model does not change.
+
+The background worker needs Cloud Run instance-based billing/CPU outside
+requests (as with the video renderer) and the existing **private** GCS bucket
+with the `jobs/` retention lifecycle and the runtime account's existing object
+permissions. Verify those settings on isolated staging before deployment; do
+not grant new permissions or configure production for this change. With GCS
+configured, storage errors fail closed; authenticated service runs without GCS
+cannot start a paid draft. Local unauthenticated mode is only for offline tests.
 
 `renderer_status.script_drafting` checks only local configuration. Verify
 actual access with one approved synthetic smoke test before sending real
@@ -34,9 +43,17 @@ fails closed. No retries, redirects, continuation requests or model fallback.
    different article only if it is needed as a voice reference.
 2. Before invoking, get explicit user approval to send the selected article
    text and any voice sample to Google and incur API usage. Set
-   `source_approved: true` only after that approval. If the feature is not
-   ready or the call fails, report the blocker instead of substituting another
-   model.
+   `source_approved: true` only after that approval. Generate a unique random
+   UUIDv4 (`request_id`) and keep it in the conversation before the first call.
+   Never use an article title or a predictable identifier as the ID. The job
+   ID is the same UUID (returned without hyphens). Poll `draft_job_status`
+   every 20–30 seconds using that ID, including if the initiating call timed out.
+   `done` means `result` is the complete validated draft or insufficient-source
+   response; `failed` means the saved error, and `unknown` means no durable
+   result arrived within five minutes. Do not submit another paid call after
+   a timeout or failure without a new user approval. `expired` is not a retry
+   instruction. If the feature is not ready, report the blocker; do not
+   substitute another model.
 3. Verify the draft against the article. Check quoted language, significant
    claims, attribution and caveats. Present the script for approval and stop
    if this is a draft-only request. Preserve a row-to-claim-and-page map for
@@ -49,8 +66,11 @@ fails closed. No retries, redirects, continuation requests or model fallback.
 
 The tool uses the native
 [GenerateContent endpoint](https://ai.google.dev/api/generate-content)
-with structured JSON, at most 100,000 article characters and a 12,000-token
-generation limit. It supplies no tools and no file or cached-content
+with structured JSON and at most 100,000 article characters. The default
+12,000-token generation limit can be omitted with the existing
+`SCRIPT_USE_PROVIDER_OUTPUT_LIMIT=1` setting (keeps the provider default;
+provider HTTP read timeout 180 seconds instead of 90). The MCP request does
+not wait for that provider call. It supplies no tools and no file or cached-content
 resources. Do not infer zero retention: review the Foundation's Google
 project data controls and the [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 before sending private manuscripts. The renderer does not log source text,
@@ -60,3 +80,40 @@ Google status or reason code, never the provider message or metadata.
 
 Run `python -m unittest discover -s tests -p 'test_drafting.py'` for transport
 and MCP tests with synthetic inputs. No secret or real provider call is needed.
+
+## Private job storage and recovery
+
+Before calling Gemini the server atomically creates `jobs/draft-<id>/claim.json`
+in the configured bucket. The claim stores only a keyed fingerprint of the
+input and safe job metadata (not manuscript text or voice sample). Duplicate
+IDs with identical approved input return the current state/result rather than
+calling Gemini again; a mismatched input is rejected. The worker stores a
+validated result or sanitized error in `jobs/draft-<id>/result.json` before
+reporting `done`/`failed`. Finished drafts and usage are available after an
+instance restart for up to seven days; check the private bucket's existing
+`jobs/` deletion lifecycle (normally eight days). Never reuse an expired ID.
+The job ID is a private capability: share it only in the intended authorized
+workspace conversation. Retrieval requires renderer MCP authentication and
+the unguessable job ID, not an open listing or public download link. No separate
+per-editor identity/ACL is introduced; scope access to authorized workspace
+members. Source text is sent only to the approved Gemini call and is not saved
+in job storage. The draft result may contain unpublished article information.
+
+A restart or storage failure can leave a claimed job without a result. Such
+jobs are reported as `unknown` after five minutes; they are **not resumed or
+resubmitted automatically**, since Google may already have billed the request.
+Transient result-storage failures may retry the create-only write, never
+Gemini generation. Storage errors report a safe blocker instead of claiming
+zero usage. Use logs
+and actual billing records to investigate; do not print manuscripts or keys.
+This is not a guaranteed durable queue for in-flight work: it makes completed
+results recoverable and start requests idempotent within retention, rather than
+rerunning a possibly paid generation after an instance dies. Existing video
+rendering and approval gates are unchanged.
+
+After an approved staging deployment, refresh the staging plugin tools and
+agent instructions because `draft_script` now requires `request_id` and a
+separate `draft_job_status` poll. Run the synthetic offline tests first; then
+verify an independently approved paid staging draft, reconnecting/polling by ID
+without another Gemini call, before considering production. Do not send a real
+article just to check installation.

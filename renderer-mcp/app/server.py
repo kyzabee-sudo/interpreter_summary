@@ -12,6 +12,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from .config import Config
 from . import drafting as DS
+from .draft_jobs import DraftJobs
 from . import renderer as R
 from . import package as P
 from . import review as RV
@@ -84,7 +85,7 @@ def build_app(cfg: Config):
                       "(search_images or attached files; the article title page is only for the last row); (4) stage_package validates everything and returns the "
                       "script table + picture sheet WITHOUT voicing or rendering anything; hand that table to the user and wait for their approval; "
                       "(5) only then start_render, poll render_job_status; (6) review_render to check the finished video. "
-                      "For API-backed script drafting, use draft_script (Gemini 4 Neon) only after the user approves the Google API call; it returns a draft only. "
+                      "For API-backed script drafting, use draft_script (Gemini 4 Neon) only after user approval, with a new random UUIDv4 request_id; poll draft_job_status using that ID. Never repeat a paid call after a timeout. "
                       "get_sample_package returns a ready 3-row test package. Tools take no file paths or shell input."),
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(hosts),
                                                      allowed_origins=[origin, "https://chatgpt.com", "https://chat.openai.com"]),
@@ -92,6 +93,7 @@ def build_app(cfg: Config):
     store = ArtifactStore(cfg)
     jobs = P.Jobs(cfg, store)
     drafting = DS.DraftConfig.from_env()
+    draft_jobs = DraftJobs(cfg, store, drafting, secret)
     if store.enabled: threading.Thread(target=store.selfcheck, daemon=True).start()
 
     @mcp.tool(title="Renderer status", annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -102,16 +104,27 @@ def build_app(cfg: Config):
                     fixture_present=fx["present"], fixture=fx, render_busy=jobs.busy is not None,
                     download_link_ttl_seconds=cfg.download_ttl, elevenlabs_key_configured=cfg.elevenlabs_key_set,
                     tts_char_cap_per_job=jobs.max_chars, tts_chars_today=jobs.chars_today, tts_char_cap_per_day=jobs.max_day,
-                    script_drafting=drafting.public_status())
+                    script_drafting={**drafting.public_status(), "execution": "background_job",
+                                      "durable_results": store.enabled})
 
     @mcp.tool(title="Draft a review-only Interpreter script", annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
-    async def draft_script(request: DS.DraftInput) -> dict[str, Any]:
-        """Draft ten narration rows from supplied printed-page text using the server-configured Gemini 4 Neon model.
-        Sends the text and any voice sample to the Google Gemini API, which may bill for the request. First ask the user to approve
-        that transmission and paid drafting call; only then set source_approved=true. Return the actual model and token
-        usage. Does not find or download images, stage, narrate, render, publish, or give approval."""
-        return await DS.generate(request, drafting)
+    async def draft_script(request: DS.DraftInput, request_id: str) -> dict[str, Any]:
+        """Start a background Gemini 4 Neon ten-row draft. Ask for explicit approval to transmit the article text and any voice
+        sample to Google for one potentially billable call; only then set source_approved=true. Generate and remember a random
+        UUIDv4 request_id before invoking. Returns immediately with a job_id (the same ID). Poll draft_job_status every 20–30
+        seconds. If the start response is lost, poll the original request_id; do not submit a new one without approval.
+        Does not find pictures, stage, narrate, render, publish, or give approval."""
+        return await asyncio.to_thread(draft_jobs.start, request, request_id)
+
+    @mcp.tool(title="Read a private draft job status", annotations=ToolAnnotations(
+        readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    async def draft_job_status(job_id: str) -> dict[str, Any]:
+        """Read status of the approved Neon job by its original UUIDv4. No provider call is made. When done, result contains
+        validated script, actual model, usage, image cues and editorial checks. Verify claims and show the script for approval.
+        If running, check again after 20–30 seconds. Failed/unknown/expired jobs do not resume automatically; investigate any
+        possible charge before a new request. Never render automatically."""
+        return await asyncio.to_thread(draft_jobs.status, job_id)
 
     @mcp.tool(title="Render Benson row one", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
     async def render_benson_row_one() -> dict[str, Any]:
